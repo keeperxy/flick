@@ -21,6 +21,16 @@ Tested the `keeperxy/flick` BufferButler bridge changes (based on upstream `0ded
 - **Not performed:**
   - No shipping Metal shader build or signed `.app` bundle was built on `mac2d2` (lacks Xcode Metal Toolchain).
   - No interactive desktop GUI playback session was run on `mac2d2` or Akira (deployment and interactive playback on Akira deferred per user instruction).
+### IINA parity review fixes on 2026-11-28
+
+A code review of the merged IINA parity work (`0ded892`) found ten problems, fixed on `t3/iina-parity-review-fixes`. Same machine and the same temporary IINA 1.5.1 libmpv as the entry below.
+
+- Reproduced, then fixed: the subtitle **Shadow** switch drew a transparent shadow. The new `playback::tests::real_subtitle_shadow_is_visible` holds one subtitled frame and compares screenshots with the shadow off and on: 0 pixels changed with the old `sub-back-color` of `#00000000`, and 5,731 with `#99000000`.
+- Reproduced, then fixed: `flick --help` (and `--smoke-test` and `--benchmark`) moved a running Flick's `flick.log` to `flick.previous.log` and emptied it. With the merged `main.rs`, a temporary `FLICK_DATA_DIR` holding a `flick.log` was left with an empty `flick.log` and a `flick.previous.log`; with the fix, the file was untouched and no previous log was made.
+- Reproduced, then fixed: a key a user chose before this work, such as Mute on `s`, was unset when a new shortcut took that key as its default. `shortcuts::tests::keys_chosen_before_a_shortcut_existed_stay_the_users` fails on the merged rule and passes now: shortcuts added in this work take their defaults after the user's own keys.
+- Fixed with unit tests: extra mpv options keep semicolons inside double quotes and brackets; a hand-edited maximum volume rounds to an offered value; the dropped-frames row reads "at output" and "in decoding".
+- Fixed, checked by the typecheck only: floating is not retried after it fails, and Float on top while playing is not offered on Linux; a streamed link cancels opens still in progress; extra mpv options go to libmpv only when their field changes; scroll seeking follows Exact seeking.
+- `cargo fmt --all -- --check` and both `cargo clippy` configurations passed. `cargo test --locked --no-default-features --all-targets` and `--features runtime-shaders --all-targets` passed: 141 library and 327 desktop unit tests (17 ignored), and the integration tests as below. All 12 real libmpv tests passed. The Linux and Windows harness lints passed again.
 
 ### IINA parity player features on 2026-11-28
 
