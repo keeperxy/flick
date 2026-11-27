@@ -39,6 +39,7 @@ impl Flick {
         let show = self.controls_shown || self.controls_fading(cx);
         let controls_height = controls_height(self.controls_style(cx));
         let menu = self.menu_panel(cx);
+        let has_menu = menu.is_some();
         div()
             .relative()
             .size_full()
@@ -100,6 +101,12 @@ impl Flick {
                         .right(px(16.))
                         .bottom(px(controls_height + 8.))
                         .child(card),
+                )
+            })
+            .when(!has_menu && self.up_next.is_none(), |d| {
+                d.when_some(
+                    self.bufferbutler_skip_button(show && self.file_loaded, controls_height, cx),
+                    |d, button| d.child(button),
                 )
             })
             .when_some(self.status.as_ref(), |d, (text, _)| {
@@ -1014,13 +1021,12 @@ impl Flick {
 
     /// The next episode's countdown, with Play Now and Cancel.
     fn up_next_card(&self, cx: &Context<Self>) -> Option<Div> {
-        let (path, started) = self.up_next.as_ref()?;
+        let (path, _, started) = self.up_next.as_ref()?;
         let t = cx.theme();
         let left = super::UP_NEXT_DELAY
             .saturating_sub(started.elapsed())
             .as_secs_f32()
             .ceil();
-        let next = path.clone();
         Some(
             v_flex()
                 .w(px(300.))
@@ -1066,11 +1072,64 @@ impl Flick {
                             "Play Now",
                             true,
                             cx,
-                            move |this, w, cx| {
-                                this.persist();
-                                this.open(next.clone(), w, cx);
+                            |this, w, cx| {
+                                this.trigger_up_next(w, cx);
                             },
                         )),
+                ),
+        )
+    }
+
+    /// Floating skip button for active BufferButler intro or credits segments.
+    fn bufferbutler_skip_button(
+        &self,
+        controls_visible: bool,
+        controls_height: f32,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if !self.file_loaded || self.pending_bb_skip.is_some() {
+            return None;
+        }
+        let segment = self.bufferbutler.active_skip()?;
+        let generation = segment.generation;
+        let kind = segment.kind;
+        let bottom = if controls_visible {
+            controls_height + 16.
+        } else {
+            28.
+        };
+        Some(
+            div()
+                .absolute()
+                .right(px(24.))
+                .bottom(px(bottom))
+                .child(
+                    div()
+                        .id(("bufferbutler-skip", generation))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .rounded(px(8.))
+                        .bg(rgba(0x191b1fe6))
+                        .border_1()
+                        .border_color(rgba(0xffffff59))
+                        .text_color(rgb(ON_VIDEO))
+                        .font_weight(FontWeight::MEDIUM)
+                        .shadow_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0x373a41f5)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.control_pressed = true),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.skip_bufferbutler(generation, kind, cx);
+                        }))
+                        .child(icon("seek-forward", 16., rgb(ON_VIDEO)))
+                        .child(kind.button_label()),
                 ),
         )
     }

@@ -518,10 +518,10 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Release> {
-        if self.up_next.as_ref().is_some_and(|(next, _)| next == path) {
+        if self.up_next.as_ref().is_some_and(|(next, _, _)| next == path) {
             self.up_next = None;
         }
-        if self.pending_open.as_deref() == Some(path) {
+        if self.pending_open.as_ref().is_some_and(|(pending, _)| pending == path) {
             self.open_generation = self.open_generation.wrapping_add(1);
             self.pending_open = None;
         }

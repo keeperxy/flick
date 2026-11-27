@@ -6,6 +6,22 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### BufferButler loopback playback bridge on 2026-11-27
+
+Tested the `keeperxy/flick` BufferButler bridge changes (based on upstream `0ded892`, verified at `6a6fb3d` / `bb8a21a` before squash-merging to `main`) on `mac2d2` (Apple Silicon, macOS 27.2, Xcode 27.1 without the separate Metal Toolchain, Rust 1.99.0 via Homebrew rustup, Homebrew mpv `0.42.0_1` providing `/opt/homebrew/opt/mpv/lib/libmpv.2.dylib` client API `2.6`). Reviewed with `$sol-loop` (`codex/gpt-6.2-sol` high, approved) and `$council` (`claudeAgent/claude-opus-5-5` high 9/10 approve, `codex/gpt-6.2-astra` high 9/10 approve).
+
+- **Backend and bridge tests (passing):**
+  - `cargo test --no-default-features --lib`: 143 passed, 0 failed, 1 ignored (`fetch::ytdlp::tests::installed_ytdlp_cancels_and_completes_on_loopback`).
+  - `cargo test --no-default-features --test bufferbutler`: 12 passed, 0 failed (loopback axum tests covering authenticated event delivery, one-shot `startPosition`, intro/credits skip confirmation + 99% watched threshold, `ended`-reply EOF sequencing with sequence matching, direct re-pair EOF reissue, unpaired fallback, `0600` permission/mode tracking, `307` non-redirect enforcement, pairing-generation reply rejection across unpair/same-token replacement, truncated & empty HTTP 200 retries, and bounded shutdown interruption/retry).
+  - `cargo clippy --no-default-features --tests -- -D warnings`: passed (0 warnings).
+- **Desktop typecheck, playback actor tests, and build under `runtime-shaders` (not a shipping Metal build):**
+  - `FLICK_AUDIO=null cargo test --features runtime-shaders --bin flick playback_actor::tests`: 14 passed, 0 failed, including the native `libmpv` `keep-open=yes` fixture test `keep_open_credits_seek_to_duration_confirms_via_eof_reached` (verifying full-duration confirmation when seeking to exact duration on a 2 fps video whose final frame sits 500 ms before duration; passed 5/5 consecutive runs).
+  - `cargo clippy --features runtime-shaders --bin flick -- -D warnings`: passed.
+  - `cargo build --features runtime-shaders --bin flick`: passed (linked arm64 Mach-O executable).
+- **Not performed:**
+  - No shipping Metal shader build or signed `.app` bundle was built on `mac2d2` (lacks Xcode Metal Toolchain).
+  - No interactive desktop GUI playback session was run on `mac2d2` or Akira (deployment and interactive playback on Akira deferred per user instruction).
+
 ### IINA parity player features on 2026-11-28
 
 Tested the `t3/iina-feature-parity` branch, based on `12b5cb7`: plan items 38–43, described in [IINA parity](IINA_PARITY.md). Same Mac mini as the entries below: Apple Silicon, macOS 27.2, Command Line Tools only (no Xcode), no installed mpv. For playback, the libmpv bundled in IINA 1.5.1 (`IINA.v1.5.1.dmg`, SHA-256 `f414507e…598cd`, signature verified as Developer ID Application: Hechen Li) was copied to a temporary folder and used through `FLICK_MPV_LIBRARY` and `DYLD_LIBRARY_PATH`, without installing anything. The test clip came from `scripts/make-test-video.sh --with-subtitles`, and a rotated copy from `ffmpeg -display_rotation:v:0 90 -i clip.mp4 -c copy rotated.mp4`.

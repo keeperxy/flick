@@ -472,10 +472,14 @@ pub struct Flick {
     card_menu: Option<CardMenu>,
     /// The show whose episodes the Shows page lists, by show key.
     selected_show: Option<String>,
-    /// The next episode, counting down after the current one ends.
-    up_next: Option<(PathBuf, Instant)>,
+    /// The next episode, optional BufferButler start position, and countdown start.
+    up_next: Option<(PathBuf, Option<f64>, Instant)>,
     /// Whether the last snapshot was at the end, to notice new endings.
     was_eof: bool,
+    /// Authenticated loopback bridge to BufferButler (lazy; inactive unless paired).
+    bufferbutler: flick::bufferbutler::BufferButlerClient,
+    /// In-flight BufferButler skip seek awaiting confirmation from the playback actor.
+    pub(super) pending_bb_skip: Option<PendingBufferButlerSkip>,
     thumbnails: crate::thumbnails::Thumbnails,
     /// Videos already sent to the thumbnail worker this session.
     poster_requests: HashSet<PathBuf>,
@@ -516,7 +520,7 @@ pub struct Flick {
     quitting: bool,
     open_generation: u64,
     /// A video to open once transfers are known.
-    pending_open: Option<PathBuf>,
+    pending_open: Option<(PathBuf, Option<f64>)>,
     back_started: Option<Instant>,
     saved_position: Option<(PathBuf, f64, bool)>,
     scrub_target: Option<f64>,
@@ -538,6 +542,7 @@ impl Flick {
         self.discovery.shutdown();
         self.keep.shutdown();
         self.serve.shutdown();
+        self.bb_shutdown();
         self.up_next = None;
         self.pending_open = None;
         self.open_generation = self.open_generation.wrapping_add(1);
@@ -764,6 +769,10 @@ impl Flick {
             selected_show: None,
             up_next: None,
             was_eof: false,
+            bufferbutler: flick::bufferbutler::BufferButlerClient::new(
+                flick::bufferbutler::default_config_path(),
+            ),
+            pending_bb_skip: None,
             thumbnails: crate::thumbnails::Thumbnails::start(thumbnail_cache()),
             poster_requests: HashSet::new(),
             poster_queue: VecDeque::new(),
@@ -805,6 +814,7 @@ impl Flick {
         }
         cx.on_release(|this, cx| {
             this.persist();
+            this.bb_shutdown();
             this.services.begin_shutdown();
             this.serve.shutdown();
             if let Err(error) = this.store.shutdown() {
@@ -1083,6 +1093,16 @@ impl Flick {
     }
 
     fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_with_resume(path, None, window, cx);
+    }
+
+    fn open_with_resume(
+        &mut self,
+        path: PathBuf,
+        resume_override: Option<f64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.quitting {
             return;
         }
@@ -1117,7 +1137,7 @@ impl Flick {
                 {
                     return;
                 }
-                this.open_prepared(path, is_file, window, cx);
+                this.open_prepared(path, is_file, resume_override, window, cx);
             });
         })
         .detach();
@@ -1142,6 +1162,7 @@ impl Flick {
         &mut self,
         path: PathBuf,
         is_file: bool,
+        resume_override: Option<f64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1149,7 +1170,7 @@ impl Flick {
             if self.view == View::Player {
                 self.handle(Control::Library, window, cx);
             }
-            self.pending_open = Some(path);
+            self.pending_open = Some((path, resume_override));
             if let crate::services::TransferAvailability::Unavailable { message, .. } =
                 &self.transfer_availability
             {
@@ -1189,6 +1210,7 @@ impl Flick {
             None => path_str.to_owned(),
         };
         self.persist();
+        self.bb_before_source_change();
         let Some(player) = &self.player else {
             cx.notify();
             return;
@@ -1196,7 +1218,7 @@ impl Flick {
         set_network_profile(player, None);
         match player.load(&source) {
             Ok(()) => {
-                let resume = self.store.resume_position(&path);
+                let resume = resume_override.unwrap_or_else(|| self.store.resume_position(&path));
                 self.begin_playback(Source::Local(path), resume, stream.is_some(), window, cx);
             }
             Err(error) => self.error = Some(format!("Could not play this file. {error:#}")),
@@ -1216,6 +1238,7 @@ impl Flick {
             _ => url.clone(),
         };
         self.persist();
+        self.bb_before_source_change();
         let Some(player) = &self.player else {
             return;
         };
@@ -1451,6 +1474,7 @@ impl Flick {
         self.pending_open = None;
         self.remote_ui.checking = None;
         self.persist();
+        self.bb_before_source_change();
         let Some(player) = &self.player else {
             cx.notify();
             return;
@@ -2066,6 +2090,7 @@ impl Flick {
             );
             self.command(&["seek", &target.to_string(), "absolute+exact"], cx);
             self.snapshot.position = target;
+            self.bb_user_seek(target);
             self.show_status(format!(
                 "{} / {}",
                 format_time(target),
@@ -2367,10 +2392,10 @@ impl Flick {
         if self
             .pending_open
             .as_ref()
-            .is_some_and(|path| self.can_open_before_transfers(path))
-            && let Some(path) = self.pending_open.take()
+            .is_some_and(|(path, _)| self.can_open_before_transfers(path))
+            && let Some((path, resume)) = self.pending_open.take()
         {
-            self.open(path, window, cx);
+            self.open_with_resume(path, resume, window, cx);
         }
         self.update_posters(window, cx);
         // A preview for another video, from before it opened, is dropped.
@@ -2436,15 +2461,31 @@ impl Flick {
             match event {
                 PlayerEvent::FileLoaded => {
                     self.file_loaded = true;
-                    if self.pending_resume > 0. {
+                    self.pending_bb_skip = None;
+                    let applied_resume = if self.pending_resume > 0. {
+                        let target = self.pending_resume;
                         if let Err(error) = player.command(&[
                             "seek",
-                            &self.pending_resume.to_string(),
+                            &target.to_string(),
                             "absolute+exact",
                         ]) {
                             tracing::warn!(%error, "Could not restore playback position");
                         }
                         self.pending_resume = 0.;
+                        target
+                    } else {
+                        0.
+                    };
+                    if !self.streaming
+                        && let Some(Source::Local(path)) = self.source().cloned()
+                    {
+                        let mut loaded_snap = player.snapshot();
+                        if applied_resume > 0. {
+                            loaded_snap.position = applied_resume;
+                        }
+                        with_bb_state(&loaded_snap, |s| {
+                            self.bufferbutler.on_file_loaded(&path, s)
+                        });
                     }
                 }
                 PlayerEvent::EndFile => {}
@@ -2473,9 +2514,42 @@ impl Flick {
             self.snapshot = next;
             self.last_snapshot = Instant::now();
         }
+        let skip_status = drain_pending_bb_skip_parts(
+            &mut self.pending_bb_skip,
+            &mut self.bufferbutler,
+            &mut self.snapshot,
+            Some(player),
+            &mut changed,
+        );
         // The display stays awake while a video plays, here or in picture
         // in picture, and may sleep once it pauses or ends.
         let watching = self.file_loaded && (self.view == View::Player || self.pip.is_some());
+        let local_path = match &self.source {
+            Some(Source::Local(path)) if self.path.as_ref() == Some(path) => Some(path.as_path()),
+            _ => None,
+        };
+        let bb_snap = self.confirmed_bb_snapshot();
+        let bb_actions = with_bb_state(&bb_snap, |s| {
+            self.bufferbutler.on_tick(
+                local_path,
+                s,
+                self.file_loaded && !self.streaming,
+                watching,
+                self.scrubbing || self.pending_bb_skip.is_some(),
+            )
+        });
+        if let Some(target) = bb_actions.seek_to {
+            if let Err(error) = player.command(&["seek", &target.to_string(), "absolute+exact"]) {
+                tracing::warn!(%error, "Could not apply BufferButler start position");
+            } else {
+                self.snapshot.position = target;
+                with_bb_state(&self.snapshot, |s| {
+                    self.bufferbutler.on_seek(target, s, false)
+                });
+            }
+            changed = true;
+        }
+        changed |= bb_actions.ui_changed;
         self.awake.set(watching && self.playing());
         let pip_target = self.pip_target(cx);
         if self.pip.is_some() && pip_target.is_none() {
@@ -2495,6 +2569,9 @@ impl Flick {
             (0, 0)
         };
         player.set_render_target(target.0, target.1);
+        if let Some(label) = skip_status {
+            self.show_status(label);
+        }
         // A phone video's rotation metadata, turned by a filter once its
         // tracks are known.
         let rotation = self
@@ -2510,29 +2587,35 @@ impl Flick {
         self.follow_media_keys(window, cx);
         self.float_window(window);
         let ended = self.snapshot.eof && self.file_loaded;
-        if ended && !self.was_eof {
-            self.up_next = self
-                .store
-                .data
-                .appearance
-                .autoplay_next
-                .then(|| self.adjacent_episode(1))
-                .flatten()
-                .map(|path| (path, Instant::now()));
-            changed |= self.up_next.is_some();
-        } else if !ended && self.up_next.is_some() {
-            // Seeking back or replaying cancels the countdown.
-            self.up_next = None;
-            changed = true;
-        }
-        self.was_eof = ended;
-        if let Some((path, started)) = &self.up_next
-            && started.elapsed() >= UP_NEXT_DELAY
-            && self.view == View::Player
+        if ended && self.pending_bb_skip.is_some() {
+            // Defer EOF reporting until the in-flight skip confirmation resolves.
+            // Leave `was_eof` unset so the next tick reports `ended` right after.
+        } else if ended && !self.was_eof {
+            let bb_snap = self.confirmed_bb_snapshot();
+            let decision = with_bb_state(&bb_snap, |s| self.bufferbutler.on_eof(s));
+            self.apply_eof_decision(decision, &mut changed);
+            self.was_eof = true;
+        } else if ended
+            && let Some(decision) = bb_actions.eof_decision
         {
-            let path = path.clone();
-            self.persist();
-            self.open(path, window, cx);
+            self.apply_eof_decision(decision, &mut changed);
+            self.was_eof = true;
+        } else if !ended {
+            self.bufferbutler.cancel_eof();
+            if self.up_next.is_some() {
+                // Seeking back or replaying cancels the countdown.
+                self.up_next = None;
+                changed = true;
+            }
+            self.was_eof = false;
+        }
+        if self
+            .up_next
+            .as_ref()
+            .is_some_and(|(_, _, started)| started.elapsed() >= UP_NEXT_DELAY)
+            && self.view == View::Player
+            && self.trigger_up_next(window, cx)
+        {
             return Duration::from_millis(16);
         }
         if self.up_next.is_some() {
@@ -2561,7 +2644,9 @@ impl Flick {
         }
         // Frames no longer depend on this poll; it only follows playback
         // state, controls, and the timeline.
-        if self.playing() {
+        if self.pending_bb_skip.is_some() {
+            Duration::from_millis(16)
+        } else if self.playing() {
             Duration::from_millis(50)
         } else if self.view == View::Player {
             Duration::from_millis(150)
@@ -2725,6 +2810,11 @@ impl Flick {
                     let _ = window.drop_image(image);
                 }
                 self.persist();
+                let _ = self.drain_pending_bb_skip(&mut false);
+                let bb_snap = self.confirmed_bb_snapshot();
+                with_bb_state(&bb_snap, |s| {
+                    self.bufferbutler.on_return_to_library(s, self.pip.is_some())
+                });
                 // Picture in picture keeps playing while the library is used.
                 if self.pip.is_none() {
                     self.property("pause", "yes", cx);
@@ -2751,6 +2841,7 @@ impl Flick {
                 if self.snapshot.eof {
                     self.command(&["seek", "0", "absolute+exact"], cx);
                     self.property("pause", "no", cx);
+                    self.bb_user_seek(0.);
                 } else {
                     self.command(&["cycle", "pause"], cx);
                 }
@@ -2766,6 +2857,7 @@ impl Flick {
                 let target = seek_target(self.snapshot.position, delta, self.snapshot.duration);
                 let flags = self.store.data.player.seek_flags();
                 self.command(&["seek", &target.to_string(), flags], cx);
+                self.bb_user_seek(target);
             }
             Control::Mute => self.command(&["cycle", "mute"], cx),
             Control::Quieter | Control::Louder => {
@@ -2832,11 +2924,13 @@ impl Flick {
             Control::SeekFraction(fraction) if self.snapshot.duration > 0. => {
                 let target = fraction * self.snapshot.duration;
                 self.command(&["seek", &target.to_string(), "absolute+exact"], cx);
+                self.bb_user_seek(target);
                 self.show_status(format!("{}%", (fraction * 100.).round()));
             }
             Control::SeekTo(seconds) if self.source().is_some() && self.file_loaded => {
                 let target = seek_target(seconds, 0., self.snapshot.duration);
                 self.command(&["seek", &target.to_string(), "absolute+exact"], cx);
+                self.bb_user_seek(target);
                 self.show_status(format_time(target));
             }
             Control::Shortcut(shortcut) => self.shortcut(shortcut, window, cx),
@@ -3107,12 +3201,36 @@ impl Flick {
                 if self.snapshot.chapters.is_empty() {
                     self.show_status("No chapters");
                 } else {
-                    let step = if shortcut == Shortcut::NextChapter {
-                        "1"
+                    let pos = self.snapshot.position;
+                    let current = self
+                        .snapshot
+                        .chapters
+                        .iter()
+                        .rposition(|chapter| chapter.time <= pos);
+                    let target = if shortcut == Shortcut::NextChapter {
+                        match current {
+                            None => Some(self.snapshot.chapters[0].time),
+                            Some(idx) if idx + 1 < self.snapshot.chapters.len() => {
+                                Some(self.snapshot.chapters[idx + 1].time)
+                            }
+                            _ if self.snapshot.duration > 0. => Some(self.snapshot.duration),
+                            _ => None,
+                        }
                     } else {
-                        "-1"
+                        match current {
+                            None => Some(0.0),
+                            Some(idx) if pos - self.snapshot.chapters[idx].time > 5.0 => {
+                                Some(self.snapshot.chapters[idx].time)
+                            }
+                            Some(0) => Some(0.0),
+                            Some(idx) => Some(self.snapshot.chapters[idx - 1].time),
+                        }
                     };
-                    self.command(&["add", "chapter", step], cx);
+                    if let Some(target) = target {
+                        self.command(&["seek", &target.to_string(), "absolute+exact"], cx);
+                        self.snapshot.position = target;
+                        self.bb_user_seek(target);
+                    }
                 }
             }
             Shortcut::PreviousEpisode | Shortcut::NextEpisode => {
@@ -3355,12 +3473,134 @@ impl Flick {
         self.scrubbing = false;
         if let Some(target) = self.scrub_target.take()
             && let Some(player) = &self.player
-            && let Err(error) = player.seek(target, true)
         {
-            self.error = Some(error.to_string());
+            if let Err(error) = player.seek(target, true) {
+                self.error = Some(error.to_string());
+            } else {
+                self.snapshot.position = target;
+                with_bb_state(&self.snapshot, |s| {
+                    self.bufferbutler.on_seek(target, s, true)
+                });
+            }
         }
         if let Some(previews) = &self.previews {
             previews.cancel();
+        }
+        cx.notify();
+    }
+
+    fn apply_eof_decision(
+        &mut self,
+        decision: flick::bufferbutler::EofDecision,
+        changed: &mut bool,
+    ) {
+        match decision {
+            flick::bufferbutler::EofDecision::Pending => {}
+            flick::bufferbutler::EofDecision::Queue(next) => {
+                self.up_next = Some((next.path, Some(next.start), Instant::now()));
+                *changed = true;
+            }
+            flick::bufferbutler::EofDecision::Stop => {
+                if self.up_next.take().is_some() {
+                    *changed = true;
+                }
+            }
+            flick::bufferbutler::EofDecision::Unmanaged => {
+                self.up_next = self
+                    .store
+                    .data
+                    .appearance
+                    .autoplay_next
+                    .then(|| self.adjacent_episode(1))
+                    .flatten()
+                    .map(|path| (path, None, Instant::now()));
+                *changed |= self.up_next.is_some();
+            }
+        }
+    }
+
+    pub(super) fn trigger_up_next(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((path, resume, _)) = self.up_next.take() else {
+            return false;
+        };
+        self.persist();
+        cx.notify();
+        self.open_with_resume(path, resume, window, cx);
+        true
+    }
+
+    fn bb_before_source_change(&mut self) {
+        let _ = self.drain_pending_bb_skip(&mut false);
+        let bb_snap = self.confirmed_bb_snapshot();
+        with_bb_state(&bb_snap, |s| self.bufferbutler.on_file_switching(s));
+        self.pending_bb_skip = None;
+    }
+
+    fn bb_shutdown(&mut self) {
+        let _ = self.drain_pending_bb_skip(&mut false);
+        let bb_snap = self.confirmed_bb_snapshot();
+        with_bb_state(&bb_snap, |s| self.bufferbutler.shutdown(s));
+        self.pending_bb_skip = None;
+    }
+
+    fn bb_user_seek(&mut self, target: f64) {
+        with_bb_state(&self.snapshot, |s| {
+            self.bufferbutler.on_seek(target, s, true)
+        });
+    }
+
+    fn drain_pending_bb_skip(&mut self, changed: &mut bool) -> Option<&'static str> {
+        drain_pending_bb_skip_parts(
+            &mut self.pending_bb_skip,
+            &mut self.bufferbutler,
+            &mut self.snapshot,
+            self.player.as_ref(),
+            changed,
+        )
+    }
+
+    fn confirmed_bb_snapshot(&self) -> PlaybackSnapshot {
+        let mut snapshot = self.snapshot.clone();
+        if let Some(pending) = &self.pending_bb_skip {
+            snapshot.position = pending.pre_skip_position;
+        }
+        snapshot
+    }
+
+    pub(super) fn skip_bufferbutler(
+        &mut self,
+        generation: u64,
+        kind: flick::bufferbutler::SkipKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quitting || !self.file_loaded || self.pending_bb_skip.is_some() {
+            return;
+        }
+        let Some(target) = with_bb_state(&self.snapshot, |s| {
+            self.bufferbutler.prepare_skip(generation, kind, s)
+        }) else {
+            return;
+        };
+        let Some(player) = &self.player else {
+            return;
+        };
+        let pre_skip_position = self.snapshot.position;
+        match player.seek_confirmed(target, true) {
+            Ok(reply) => {
+                self.pending_bb_skip = Some(PendingBufferButlerSkip {
+                    generation,
+                    kind,
+                    pre_skip_position,
+                    reply,
+                });
+            }
+            Err(error) => {
+                self.error = Some(error.to_string());
+            }
         }
         cx.notify();
     }
@@ -3374,6 +3614,77 @@ impl Flick {
             self.property("volume", &(value * max).round().to_string(), cx);
         }
     }
+}
+
+pub(super) struct PendingBufferButlerSkip {
+    generation: u64,
+    kind: flick::bufferbutler::SkipKind,
+    pre_skip_position: f64,
+    reply: tokio::sync::oneshot::Receiver<crate::playback_actor::SeekOutcome>,
+}
+
+fn drain_pending_bb_skip_parts(
+    pending_slot: &mut Option<PendingBufferButlerSkip>,
+    bufferbutler: &mut flick::bufferbutler::BufferButlerClient,
+    snapshot: &mut PlaybackSnapshot,
+    player: Option<&Player>,
+    changed: &mut bool,
+) -> Option<&'static str> {
+    let outcome = match pending_slot.as_mut()?.reply.try_recv() {
+        Ok(outcome) => Some(outcome),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed) => None,
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return None,
+    };
+    let pending = pending_slot.take().expect("pending skip");
+    *changed = true;
+    match outcome {
+        Some(crate::playback_actor::SeekOutcome::Confirmed(confirmed_pos)) => {
+            let mut snap = player
+                .map(Player::snapshot)
+                .unwrap_or_else(|| snapshot.clone());
+            snap.position = confirmed_pos;
+            *snapshot = snap.clone();
+            with_bb_state(&snap, |s| {
+                bufferbutler.confirm_skip(pending.generation, pending.kind, confirmed_pos, s)
+            });
+            Some(pending.kind.button_label())
+        }
+        Some(crate::playback_actor::SeekOutcome::Failed { error, position }) => {
+            tracing::debug!(%error, "BufferButler skip seek did not confirm");
+            let mut snap = player
+                .map(Player::snapshot)
+                .unwrap_or_else(|| snapshot.clone());
+            snap.position = position.unwrap_or(pending.pre_skip_position);
+            *snapshot = snap;
+            None
+        }
+        None => {
+            snapshot.position = pending.pre_skip_position;
+            None
+        }
+    }
+}
+
+fn with_bb_state<R>(
+    snapshot: &PlaybackSnapshot,
+    f: impl FnOnce(&flick::bufferbutler::PlaybackState<'_>) -> R,
+) -> R {
+    let chapters: Vec<flick::bufferbutler::ChapterInfo<'_>> = snapshot
+        .chapters
+        .iter()
+        .map(|chapter| flick::bufferbutler::ChapterInfo {
+            title: chapter.title.as_str(),
+            time: chapter.time,
+        })
+        .collect();
+    let state = flick::bufferbutler::PlaybackState {
+        position: snapshot.position,
+        duration: snapshot.duration,
+        paused: snapshot.paused,
+        speed: snapshot.speed,
+        chapters: &chapters,
+    };
+    f(&state)
 }
 
 /// Admission follows the viewport, so quota eviction of offscreen posters cannot

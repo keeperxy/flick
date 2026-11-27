@@ -22,13 +22,26 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const SEEK_RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const SEEK_POSITION_TOLERANCE: f64 = 0.05;
 type StopReply = oneshot::Sender<std::result::Result<(), String>>;
+type SeekReply = oneshot::Sender<SeekOutcome>;
 pub type FramesReady = oneshot::Receiver<std::result::Result<RenderedFrames, String>>;
+
+/// Result of a natively confirmed seek requested via [`PlayerProxy::seek_confirmed`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SeekOutcome {
+    /// Libmpv completed the seek command and natively confirmed arrival at this position.
+    Confirmed(f64),
+    /// The seek failed, timed out, was superseded, or the source changed before confirmation.
+    Failed {
+        error: String,
+        position: Option<f64>,
+    },
+}
 
 enum Work {
     Load(String),
     Command(Vec<String>),
     Property(String, String, bool),
-    Seek(f64, bool),
+    Seek(f64, bool, Option<SeekReply>),
     Stop(StopReply),
 }
 
@@ -70,8 +83,13 @@ impl Queue {
             replace || self.work.len() < limit,
             "Playback is busy; try again shortly"
         );
-        if replace {
-            self.work.pop_back();
+        if replace && let Some(old) = self.work.pop_back()
+            && let Work::Seek(_, _, Some(reply)) = old.work
+        {
+            let _ = reply.send(SeekOutcome::Failed {
+                error: "Seek superseded".into(),
+                position: None,
+            });
         }
         self.work.push_back(job);
         Ok(())
@@ -81,8 +99,17 @@ impl Queue {
         self.stopped = true;
         self.target = (0, 0);
         for job in self.work.drain(..) {
-            if let Work::Stop(reply) = job.work {
-                let _ = reply.send(Err(reason.to_owned()));
+            match job.work {
+                Work::Stop(reply) => {
+                    let _ = reply.send(Err(reason.to_owned()));
+                }
+                Work::Seek(_, _, Some(reply)) => {
+                    let _ = reply.send(SeekOutcome::Failed {
+                        error: reason.to_owned(),
+                        position: None,
+                    });
+                }
+                _ => {}
             }
         }
     }
@@ -220,7 +247,7 @@ impl State {
                 }
                 _ => {}
             },
-            Work::Seek(seconds, _) => self.snapshot.position = *seconds,
+            Work::Seek(seconds, _, None) => self.snapshot.position = *seconds,
             _ => {}
         }
         self.revision = self.revision.wrapping_add(1);
@@ -237,13 +264,16 @@ impl State {
         self.events.push_back(Event { request, event });
     }
 
-    fn publish(&mut self, request: u64, revision: u64, snapshot: PlaybackSnapshot) {
+    fn publish(&mut self, request: u64, revision: u64, snapshot: PlaybackSnapshot) -> bool {
         if !self.queue.stopped
             && request == self.requested
             && revision == self.revision
             && self.queue.work.is_empty()
         {
             self.snapshot = snapshot;
+            true
+        } else {
+            false
         }
     }
 }
@@ -364,7 +394,20 @@ impl PlayerProxy {
 
     pub fn seek(&self, seconds: f64, exact: bool) -> Result<()> {
         ensure!(seconds.is_finite(), "Invalid seek position");
-        self.send(Work::Seek(seconds.max(0.), exact))
+        self.send(Work::Seek(seconds.max(0.), exact, None))
+    }
+
+    /// Queues a seek and resolves only after libmpv completes the command and
+    /// natively confirms arrival at the target (or unambiguously matched EOF).
+    pub fn seek_confirmed(
+        &self,
+        seconds: f64,
+        exact: bool,
+    ) -> Result<oneshot::Receiver<SeekOutcome>> {
+        ensure!(seconds.is_finite(), "Invalid seek position");
+        let (reply, receiver) = oneshot::channel();
+        self.send(Work::Seek(seconds.max(0.), exact, Some(reply)))?;
+        Ok(receiver)
     }
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
@@ -470,14 +513,27 @@ struct PlayingSeek {
     max_speed: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SeekFenceOutcome {
+    Pending,
+    Confirmed { position: f64, eof: bool },
+    Expired,
+}
+
 struct SeekFence {
     id: OperationId,
+    request: u64,
     restarts: u64,
     target: f64,
+    duration: f64,
     no_op: bool,
+    initial_eof: bool,
     frame_tolerance: f64,
     playing: Option<PlayingSeek>,
     started: Instant,
+    command_completed: bool,
+    eof_confirmed: Option<f64>,
+    reply: Option<SeekReply>,
 }
 
 impl SeekFence {
@@ -517,31 +573,101 @@ impl SeekFence {
         reachable(self.target) && !reachable(playing.position)
     }
 
-    fn pending(&self, player: &Player) -> bool {
+    fn evaluate(
+        &self,
+        position: Option<f64>,
+        elapsed: Duration,
+        restarted: bool,
+        seeking_done: bool,
+        eof_reached: bool,
+        current_request: u64,
+    ) -> SeekFenceOutcome {
+        if let Some(eof_pos) = self.eof_confirmed {
+            return SeekFenceOutcome::Confirmed {
+                position: eof_pos,
+                eof: true,
+            };
+        }
+        let expired = elapsed >= SEEK_RECOVERY_TIMEOUT;
+        // Under `keep-open=yes`, seeking to the end of a file holds the last
+        // decoded frame and sets `eof-reached=yes` without emitting `EndFile`.
+        // Confirm a completed near-end seek on the same request once fresh EOF
+        // is observed and mpv is no longer seeking.
+        let fresh_eof = eof_reached && (!self.initial_eof || restarted);
+        if fresh_eof && seeking_done && self.matches_eof(true, current_request) {
+            return SeekFenceOutcome::Confirmed {
+                position: self.duration.max(position.unwrap_or(0.)),
+                eof: true,
+            };
+        }
+        // Confirmed skip seeks must wait for mpv's command acknowledgement so an
+        // already-in-range no-op seek is not retired before `Completed`.
+        let ready = self.reply.is_none() || self.command_completed;
+        if ready
+            && (self.no_op || restarted)
+            && let Some(position) = position
+            && self.position_agrees(position, elapsed, restarted)
+            && seeking_done
+        {
+            return SeekFenceOutcome::Confirmed {
+                position,
+                eof: false,
+            };
+        }
+        if expired {
+            SeekFenceOutcome::Expired
+        } else {
+            SeekFenceOutcome::Pending
+        }
+    }
+
+    fn poll(&self, player: &Player, current_request: u64) -> SeekFenceOutcome {
+        if let Some(eof_pos) = self.eof_confirmed {
+            return SeekFenceOutcome::Confirmed {
+                position: eof_pos,
+                eof: true,
+            };
+        }
         let elapsed = self.started.elapsed();
         let expired = elapsed >= SEEK_RECOVERY_TIMEOUT;
-        if expired || self.no_op || player.playback_restarts() != self.restarts {
-            // A restart is untagged and can belong to an earlier scrub. Read
-            // current native scalars; never treat the optimistic cache, a
-            // command reply, or an unrelated restart as seek completion.
-            let position = player.refresh_position();
-            if expired {
-                return false;
-            }
-            if let Some(position) = position {
-                // The no-op exception only permits strict target agreement;
-                // accepting progress still requires a newer native restart.
-                if self.position_agrees(
-                    position,
-                    elapsed,
-                    player.playback_restarts() != self.restarts,
-                ) && player.diagnostic_property("seeking").as_deref() == Some("no")
-                {
-                    return false;
-                }
-            }
+        let restarted = player.playback_restarts() != self.restarts;
+        let eof_reached = player.diagnostic_property("eof-reached").as_deref() == Some("yes");
+        let fresh_eof = eof_reached && (!self.initial_eof || restarted);
+        if !(expired || self.no_op || restarted || fresh_eof) {
+            return SeekFenceOutcome::Pending;
         }
-        true
+        // A restart is untagged and can belong to an earlier scrub. Read
+        // current native scalars; never treat the optimistic cache, a
+        // command reply, or an unrelated restart as seek completion.
+        let position = player.refresh_position();
+        let seeking_done = player.diagnostic_property("seeking").as_deref() == Some("no");
+        self.evaluate(
+            position,
+            elapsed,
+            restarted,
+            seeking_done,
+            eof_reached,
+            current_request,
+        )
+    }
+
+    fn matches_eof(&self, natural_end: bool, current_request: u64) -> bool {
+        self.command_completed
+            && natural_end
+            && self.request == current_request
+            && self.duration > 0.
+            && self.target >= (self.duration - 2.0).max(0.)
+    }
+}
+
+fn fail_seek_fence(seek_fence: &mut Option<SeekFence>, reason: &str, position: Option<f64>) {
+    if let Some(fence) = seek_fence.take()
+        && let Some(reply) = fence.reply
+    {
+        let _ = reply.send(SeekOutcome::Failed {
+            error: reason.to_owned(),
+            position,
+        });
     }
 }
 
@@ -646,6 +772,7 @@ fn run(
     let mut facts_at = Instant::now();
     loop {
         if shared.lock().queue.stopped {
+            fail_seek_fence(&mut seek_fence, "Playback closed", None);
             if let Some(stop) = stopping.take() {
                 let _ = stop
                     .reply
@@ -664,7 +791,7 @@ fn run(
             .iter()
             .any(|event| matches!(event, PlayerEvent::Error(_)));
         if file_failed {
-            seek_fence = None;
+            fail_seek_fence(&mut seek_fence, "Playback failed", None);
         }
         let mut refresh_snapshot = false;
         for event in events {
@@ -675,22 +802,60 @@ fn run(
                         .is_some_and(|operation| operation.id == id)
                     {
                         let operation = operation.take().expect("active operation");
-                        if let OperationResult::Failed(error) = result {
-                            if seek_fence.as_ref().is_some_and(|fence| fence.id == id) {
-                                seek_fence = None;
-                                player.refresh_position();
+                        match result {
+                            OperationResult::Completed => {
+                                let current = shared.lock().requested == operation.request;
+                                if seek_fence.as_ref().is_some_and(|fence| fence.id == id) {
+                                    if current {
+                                        if let Some(fence) = &mut seek_fence {
+                                            fence.command_completed = true;
+                                        }
+                                    } else {
+                                        fail_seek_fence(
+                                            &mut seek_fence,
+                                            "Playback source changed",
+                                            None,
+                                        );
+                                    }
+                                }
                             }
-                            operation_failed(
-                                &shared,
-                                operation.request,
-                                operation.optional_property.as_deref(),
-                                error,
-                            );
+                            OperationResult::Superseded => {
+                                if seek_fence.as_ref().is_some_and(|fence| fence.id == id) {
+                                    let native_pos = player.refresh_position();
+                                    fail_seek_fence(
+                                        &mut seek_fence,
+                                        "Seek superseded",
+                                        native_pos,
+                                    );
+                                }
+                            }
+                            OperationResult::Failed(error) => {
+                                if seek_fence.as_ref().is_some_and(|fence| fence.id == id) {
+                                    let native_pos = player.refresh_position();
+                                    let snapshot = player.cached_snapshot();
+                                    {
+                                        let mut state = shared.lock();
+                                        if !state.queue.stopped
+                                            && active_request == state.requested
+                                            && state.queue.work.is_empty()
+                                        {
+                                            state.snapshot = snapshot;
+                                        }
+                                    }
+                                    fail_seek_fence(&mut seek_fence, &error, native_pos);
+                                }
+                                operation_failed(
+                                    &shared,
+                                    operation.request,
+                                    operation.optional_property.as_deref(),
+                                    error,
+                                );
+                            }
                         }
                     }
                 }
                 PlayerEvent::EndFile => {
-                    seek_fence = None;
+                    let fence = seek_fence.take();
                     // The native event omits its reason. Actor-owned stops and
                     // replacements already clear file_loaded; a non-error end
                     // of the loaded file is EOF. Preserve the last observations
@@ -700,6 +865,8 @@ fn run(
                     file_loaded = false;
                     let observed = player.cached_snapshot();
                     let mut state = shared.lock();
+                    let current_request = state.requested;
+                    let eof_position;
                     if natural_end {
                         let mut snapshot = if observed.duration > 0. {
                             observed
@@ -712,15 +879,35 @@ fn run(
                         snapshot.position = snapshot.duration.max(snapshot.position);
                         snapshot.eof = true;
                         snapshot.paused = true;
+                        eof_position = snapshot.position;
                         final_snapshot = Some(snapshot.clone());
                         if active_request == state.requested && state.queue.work.is_empty() {
                             state.snapshot = snapshot;
                         }
-                    } else if active_request == state.requested {
-                        final_snapshot = None;
-                        state.reset_media();
+                    } else {
+                        eof_position = 0.;
+                        if active_request == state.requested {
+                            final_snapshot = None;
+                            state.reset_media();
+                        }
                     }
                     state.event(Some(active_request), PlayerEvent::EndFile);
+                    // Resolve any pending confirmed-seek reply before releasing
+                    // the lock so the UI never observes EOF ahead of the reply.
+                    if let Some(mut fence) = fence
+                        && let Some(reply) = fence.reply.take()
+                    {
+                        let outcome = if fence.matches_eof(natural_end, current_request) {
+                            SeekOutcome::Confirmed(eof_position)
+                        } else {
+                            SeekOutcome::Failed {
+                                error: "Playback ended before seek confirmed".into(),
+                                position: None,
+                            }
+                        };
+                        let _ = reply.send(outcome);
+                    }
+                    drop(state);
                 }
                 PlayerEvent::FileLoaded => {
                     if has_source {
@@ -769,7 +956,7 @@ fn run(
         if let Some(Job { request, work }) = job {
             let result = match work {
                 Work::Load(source) => {
-                    seek_fence = None;
+                    fail_seek_fence(&mut seek_fence, "Playback source changed", None);
                     active_request = request;
                     has_source = false;
                     file_loaded = false;
@@ -796,7 +983,11 @@ fn run(
                 }
                 Work::Command(args) => {
                     if command_changes_position(&args) {
-                        seek_fence = None;
+                        fail_seek_fence(
+                            &mut seek_fence,
+                            "Seek superseded",
+                            player.refresh_position(),
+                        );
                     }
                     if args.first().is_some_and(|name| name == "stop") {
                         has_source = false;
@@ -820,7 +1011,11 @@ fn run(
                 }
                 Work::Property(name, value, optional) => {
                     if position_property(&name) {
-                        seek_fence = None;
+                        fail_seek_fence(
+                            &mut seek_fence,
+                            "Seek superseded",
+                            player.refresh_position(),
+                        );
                     }
                     let optional_property = optional.then_some(name.as_str());
                     match player.set_property_async(&name, &value) {
@@ -840,16 +1035,26 @@ fn run(
                     }
                     Ok(())
                 }
-                Work::Seek(seconds, exact) => {
+                Work::Seek(seconds, exact, mut reply) => {
                     // Replace the previous fence even for a keyframe seek. A
                     // new load/stop and native failures also retire it.
-                    seek_fence = None;
+                    fail_seek_fence(
+                        &mut seek_fence,
+                        "Seek superseded",
+                        player.refresh_position(),
+                    );
                     let observed = player.cached_snapshot();
                     let fence = exact
                         && has_source
                         && file_loaded
                         && observed.duration > 0.
                         && player.diagnostic_property("seekable").as_deref() == Some("yes");
+                    if !fence && let Some(reply) = reply.take() {
+                        let _ = reply.send(SeekOutcome::Failed {
+                            error: "Seek cannot be confirmed for this source".into(),
+                            position: player.refresh_position(),
+                        });
+                    }
                     // Exact seeking lands on the next decoded frame, which
                     // can be >50ms away on low-frame-rate sources. Permit one
                     // native estimated frame, with a 1s upper bound.
@@ -876,30 +1081,51 @@ fn run(
                             None
                         };
                     let restarts = player.playback_restarts();
+                    let initial_eof =
+                        player.diagnostic_property("eof-reached").as_deref() == Some("yes");
                     let started = Instant::now();
-                    player.seek_async(seconds, exact).map(|id| {
-                        operation = Some(ActiveOperation {
-                            id,
-                            request,
-                            optional_property: None,
-                        });
-                        if fence {
-                            let target = seconds.min(observed.duration);
-                            seek_fence = Some(SeekFence {
+                    match player.seek_async(seconds, exact) {
+                        Ok(id) => {
+                            operation = Some(ActiveOperation {
                                 id,
-                                restarts,
-                                target,
-                                no_op: observed.position >= target - SEEK_POSITION_TOLERANCE
-                                    && observed.position <= target + frame_tolerance,
-                                frame_tolerance,
-                                playing,
-                                started,
+                                request,
+                                optional_property: None,
                             });
+                            if fence {
+                                let target = seconds.min(observed.duration);
+                                seek_fence = Some(SeekFence {
+                                    id,
+                                    request,
+                                    restarts,
+                                    target,
+                                    duration: observed.duration,
+                                    no_op: observed.position >= target - SEEK_POSITION_TOLERANCE
+                                        && observed.position <= target + frame_tolerance,
+                                    initial_eof,
+                                    frame_tolerance,
+                                    playing,
+                                    started,
+                                    command_completed: false,
+                                    eof_confirmed: None,
+                                    reply: reply.take(),
+                                });
+                            }
+                            Ok(())
                         }
-                    })
+                        Err(error) => {
+                            let native_pos = player.refresh_position();
+                            if let Some(reply) = reply.take() {
+                                let _ = reply.send(SeekOutcome::Failed {
+                                    error: format!("{error:#}"),
+                                    position: native_pos,
+                                });
+                            }
+                            Err(error)
+                        }
+                    }
                 }
                 Work::Stop(reply) => {
-                    seek_fence = None;
+                    fail_seek_fence(&mut seek_fence, "Playback stopped", None);
                     active_request = request;
                     has_source = false;
                     file_loaded = false;
@@ -945,12 +1171,18 @@ fn run(
         };
         player.set_render_target(target.0, target.1);
         if publish {
-            if seek_fence
-                .as_ref()
-                .is_some_and(|fence| !fence.pending(&player))
+            let fence_outcome = seek_fence.as_ref().map(|fence| fence.poll(&player, request));
+            if let Some(SeekFenceOutcome::Confirmed { position, eof: true }) = fence_outcome
+                && let Some(fence) = &mut seek_fence
             {
-                seek_fence = None;
+                // Retain the native EOF observation until `State::publish` succeeds.
+                fence.eof_confirmed = Some(position);
             }
+            let expired_pos = if matches!(fence_outcome, Some(SeekFenceOutcome::Expired)) {
+                player.refresh_position()
+            } else {
+                None
+            };
             let mut snapshot = player.cached_snapshot();
             if let Some(final_snapshot) = &final_snapshot {
                 snapshot = PlaybackSnapshot {
@@ -966,12 +1198,55 @@ fn run(
                     speed: snapshot.speed,
                     ..PlaybackSnapshot::default()
                 };
-            } else if let Some(fence) = &seek_fence {
+            } else if let Some(SeekFenceOutcome::Confirmed { position, eof: true }) = fence_outcome
+            {
+                // `mpv_get_property("eof-reached")` can flip before the async
+                // property-change event updates `cached_snapshot()`.
+                snapshot.eof = true;
+                snapshot.position = snapshot.duration.max(position);
+            } else if let Some(fence) = &seek_fence
+                && fence.reply.is_none()
+                && matches!(fence_outcome, Some(SeekFenceOutcome::Pending))
+            {
                 // Keep accepting other property observations while time-pos
                 // still describes the state before the accepted exact seek.
+                // Confirmed skip seeks keep the native position until verified.
                 snapshot.position = fence.target;
             }
-            shared.lock().publish(request, revision, snapshot);
+            let mut state = shared.lock();
+            let published = state.publish(request, revision, snapshot);
+            // Only retire the fence and deliver the seek confirmation when
+            // `State::publish` actually published this snapshot for the same request.
+            if published {
+                match fence_outcome {
+                    Some(SeekFenceOutcome::Confirmed { position, .. }) => {
+                        if let Some(fence) = seek_fence.take()
+                            && let Some(reply) = fence.reply
+                        {
+                            let outcome = if request == fence.request {
+                                SeekOutcome::Confirmed(position)
+                            } else {
+                                SeekOutcome::Failed {
+                                    error: "Playback source changed".into(),
+                                    position: Some(position),
+                                }
+                            };
+                            let _ = reply.send(outcome);
+                        }
+                    }
+                    Some(SeekFenceOutcome::Expired) => {
+                        fail_seek_fence(
+                            &mut seek_fence,
+                            "Seek did not confirm in time",
+                            expired_pos,
+                        );
+                    }
+                    Some(SeekFenceOutcome::Pending) | None => {}
+                }
+            } else if state.requested != request {
+                fail_seek_fence(&mut seek_fence, "Playback source changed", None);
+            }
+            drop(state);
         }
         if facts_at.elapsed() >= Duration::from_secs(1) && has_source && active_request == request {
             let facts = Facts {
@@ -989,7 +1264,8 @@ fn run(
         }
         let state = shared.lock();
         let pending = player.operations_pending() || stopping.is_some();
-        let delay = if pending {
+        let confirming_seek = seek_fence.as_ref().is_some_and(|fence| fence.reply.is_some());
+        let delay = if pending || confirming_seek {
             Duration::from_millis(2)
         } else if has_source && !state.snapshot.paused {
             Duration::from_millis(10)
@@ -1020,15 +1296,21 @@ mod tests {
     fn trajectory_fence(position: f64, speed: f64) -> SeekFence {
         SeekFence {
             id: 1,
+            request: 1,
             restarts: 0,
             target: 8.,
+            duration: 60.,
             no_op: false,
+            initial_eof: false,
             frame_tolerance: SEEK_POSITION_TOLERANCE,
             playing: Some(PlayingSeek {
                 position,
                 max_speed: speed,
             }),
             started: Instant::now(),
+            command_completed: true,
+            eof_confirmed: None,
+            reply: None,
         }
     }
 
@@ -1064,17 +1346,17 @@ mod tests {
     fn command_queue_coalesces_scrubbing_but_preserves_barriers() {
         let mut queue = Queue::default();
         for n in 0..10_000 {
-            queue.push(job(Work::Seek(n as f64, false))).unwrap();
+            queue.push(job(Work::Seek(n as f64, false, None))).unwrap();
         }
         assert_eq!(queue.work.len(), 1);
         queue
             .push(job(Work::Property("pause".into(), "yes".into(), false)))
             .unwrap();
-        queue.push(job(Work::Seek(9., true))).unwrap();
+        queue.push(job(Work::Seek(9., true, None))).unwrap();
         assert_eq!(queue.work.len(), 3);
         assert!(matches!(
             queue.work.back().map(|job| &job.work),
-            Some(Work::Seek(9., true))
+            Some(Work::Seek(9., true, None))
         ));
     }
 
@@ -1098,7 +1380,7 @@ mod tests {
         assert_eq!(queue.work.len(), COMMAND_LIMIT + 1);
         queue.close("test shutdown");
         assert_eq!(receiver.try_recv().unwrap(), Err("test shutdown".into()));
-        assert!(queue.push(job(Work::Seek(1., true))).is_err());
+        assert!(queue.push(job(Work::Seek(1., true, None))).is_err());
     }
 
     #[test]
@@ -1159,7 +1441,7 @@ mod tests {
         assert_eq!(state.snapshot.duration, 0.);
         state.queue.work.clear();
         let revision = state.revision;
-        state.send(Work::Seek(5., true)).unwrap();
+        state.send(Work::Seek(5., true, None)).unwrap();
         state.queue.work.clear();
         state.publish(state.requested, revision, PlaybackSnapshot::default());
         assert_eq!(state.snapshot.position, 5.);
@@ -1231,12 +1513,12 @@ mod tests {
         proxy.command(&["seek", "3", "absolute"]).unwrap();
         assert!(matches!(
             &proxy.shared.lock().queue.work[0].work,
-            Work::Seek(3., true)
+            Work::Seek(3., true, None)
         ));
         proxy.command(&["seek", "4", "absolute+keyframes"]).unwrap();
         assert!(matches!(
             &proxy.shared.lock().queue.work[0].work,
-            Work::Seek(4., false)
+            Work::Seek(4., false, None)
         ));
         proxy.command(&["seek", "50", "absolute-percent"]).unwrap();
         assert!(
@@ -1302,6 +1584,207 @@ mod tests {
         operation_failed(&proxy.shared, 0, None, "required control failed".into());
         assert!(
             matches!(proxy.poll_events().as_slice(), [PlayerEvent::Error(error)] if error == "required control failed")
+        );
+    }
+
+    #[test]
+    fn confirmed_seek_reports_supersede_shutdown_and_keeps_snapshot_unmodified() {
+        let proxy = PlayerProxy {
+            shared: Arc::new(Shared::default()),
+        };
+        proxy.shared.lock().snapshot.position = 42.;
+        let mut first = proxy.seek_confirmed(120., true).unwrap();
+        assert_eq!(proxy.snapshot().position, 42.);
+        assert_eq!(first.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        let mut second = proxy.seek_confirmed(180., true).unwrap();
+        assert!(matches!(
+            first.try_recv().unwrap(),
+            SeekOutcome::Failed { ref error, .. } if error == "Seek superseded"
+        ));
+        assert_eq!(second.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        drop(proxy);
+        assert!(matches!(
+            second.try_recv().unwrap(),
+            SeekOutcome::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn seek_fence_requires_native_confirmation_or_matched_eof() {
+        let mut fence = trajectory_fence(1., 1.);
+        // Command reply alone without restart/position agreement stays pending.
+        assert_eq!(
+            fence.evaluate(Some(1.5), Duration::from_millis(50), false, true, false, 1),
+            SeekFenceOutcome::Pending
+        );
+        // Restart while still seeking stays pending.
+        assert_eq!(
+            fence.evaluate(Some(8.02), Duration::from_millis(50), true, false, false, 1),
+            SeekFenceOutcome::Pending
+        );
+        // Restart with matching position and seeking=no confirms native position.
+        assert_eq!(
+            fence.evaluate(Some(8.03), Duration::from_millis(50), true, true, false, 1),
+            SeekFenceOutcome::Confirmed {
+                position: 8.03,
+                eof: false,
+            }
+        );
+        // Deadline without restart and without no-op match must expire, never confirm.
+        assert_eq!(
+            fence.evaluate(Some(8.0), SEEK_RECOVERY_TIMEOUT, false, true, false, 1),
+            SeekFenceOutcome::Expired
+        );
+        // Timeout without position agreement expires instead of confirming.
+        assert_eq!(
+            fence.evaluate(Some(2.0), SEEK_RECOVERY_TIMEOUT, true, true, false, 1),
+            SeekFenceOutcome::Expired
+        );
+        // Mid-file target never counts as matched EOF even if eof-reached flips.
+        assert!(!fence.matches_eof(true, 1));
+        assert_eq!(
+            fence.evaluate(Some(59.5), Duration::from_millis(50), false, true, true, 1),
+            SeekFenceOutcome::Pending
+        );
+        // End-of-file target under keep-open=yes confirms full duration via fresh
+        // eof-reached even when the last decoded frame sits >50ms before duration.
+        fence.target = 60.0;
+        assert!(fence.matches_eof(true, 1));
+        assert_eq!(
+            fence.evaluate(Some(59.5), Duration::from_millis(50), false, true, true, 1),
+            SeekFenceOutcome::Confirmed {
+                position: 60.0,
+                eof: true,
+            }
+        );
+        // Wrong request or incomplete command must not confirm via eof-reached.
+        assert_eq!(
+            fence.evaluate(Some(59.5), Duration::from_millis(50), false, true, true, 2),
+            SeekFenceOutcome::Pending
+        );
+        assert!(!fence.matches_eof(false, 1));
+        assert!(!fence.matches_eof(true, 2));
+        fence.command_completed = false;
+        assert!(!fence.matches_eof(true, 1));
+        assert_eq!(
+            fence.evaluate(Some(59.5), Duration::from_millis(50), false, true, true, 1),
+            SeekFenceOutcome::Pending
+        );
+        // A confirmed no-op seek must wait for mpv command completion before retiring.
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        let mut noop_fence = trajectory_fence(8.0, 1.);
+        noop_fence.no_op = true;
+        noop_fence.command_completed = false;
+        noop_fence.reply = Some(reply_tx);
+        assert_eq!(
+            noop_fence.evaluate(Some(8.0), Duration::from_millis(10), false, true, false, 1),
+            SeekFenceOutcome::Pending
+        );
+        noop_fence.command_completed = true;
+        assert_eq!(
+            noop_fence.evaluate(Some(8.0), Duration::from_millis(10), false, true, false, 1),
+            SeekFenceOutcome::Confirmed {
+                position: 8.0,
+                eof: false,
+            }
+        );
+        // Retained EOF confirmation stays confirmed across a retried publish.
+        noop_fence.eof_confirmed = Some(60.0);
+        assert_eq!(
+            noop_fence.evaluate(Some(59.5), Duration::from_millis(20), false, false, false, 1),
+            SeekFenceOutcome::Confirmed {
+                position: 60.0,
+                eof: true,
+            }
+        );
+        // Concurrent revision bump (such as set_render_target) makes publish return false.
+        let mut state = State::default();
+        state.transition(Work::Load("clip".into())).unwrap();
+        state.queue.work.clear();
+        let req = state.requested;
+        let stale_rev = state.revision;
+        state.revision = state.revision.wrapping_add(1);
+        assert!(!state.publish(req, stale_rev, PlaybackSnapshot::default()));
+        assert!(state.publish(req, state.revision, PlaybackSnapshot::default()));
+    }
+
+    #[test]
+    fn keep_open_credits_seek_to_duration_confirms_via_eof_reached() {
+        // 20 frames of 16x16 YUV420 at 2 fps => duration 10.0s, last decoded frame at 9.5s
+        // (500ms before duration, outside SEEK_POSITION_TOLERANCE).
+        let dir = tempfile::tempdir().unwrap();
+        let video_path = dir.path().join("credits_eof.y4m");
+        let mut bytes = Vec::from(&b"YUV4MPEG2 W16 H16 F2:1 Ip A1:1 C420jpeg\n"[..]);
+        let frame = vec![0u8; 16 * 16 + 2 * 8 * 8];
+        for _ in 0..20 {
+            bytes.extend_from_slice(b"FRAME\n");
+            bytes.extend_from_slice(&frame);
+        }
+        std::fs::write(&video_path, &bytes).unwrap();
+
+        let opener: Arc<StreamOpener> = Arc::new(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "unused in local test",
+            ))
+        });
+        let (proxy, frames) = PlayerProxy::start(opener).unwrap();
+        let _frames = frames.blocking_recv().unwrap().unwrap();
+        proxy.load(video_path.to_str().unwrap()).unwrap();
+        proxy.set_render_target(32, 32);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut loaded = false;
+        while Instant::now() < deadline {
+            for event in proxy.poll_events() {
+                if matches!(event, PlayerEvent::FileLoaded) {
+                    loaded = true;
+                }
+            }
+            if loaded && proxy.snapshot().duration > 0. {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let duration = proxy.snapshot().duration;
+        assert!(
+            loaded && duration >= 9.0,
+            "test video did not load cleanly: snap={:?}",
+            proxy.snapshot()
+        );
+        assert!(
+            !proxy.snapshot().eof,
+            "video should not be at EOF before credits skip: snap={:?}",
+            proxy.snapshot()
+        );
+
+        let mut rx = proxy.seek_confirmed(duration, true).unwrap();
+        let seek_deadline = Instant::now() + Duration::from_secs(12);
+        let outcome = loop {
+            match rx.try_recv() {
+                Ok(outcome) => break outcome,
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(
+                        Instant::now() < seek_deadline,
+                        "credits seek to exact duration timed out under keep-open=yes: snap={:?}",
+                        proxy.snapshot()
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    panic!("seek confirmation channel closed unexpectedly");
+                }
+            }
+        };
+        assert!(
+            matches!(outcome, SeekOutcome::Confirmed(pos) if (pos - duration).abs() < 1e-6),
+            "expected Confirmed at full duration {duration}, got {outcome:?}; snap={:?}",
+            proxy.snapshot()
+        );
+        assert!(
+            proxy.snapshot().eof,
+            "keep-open=yes credits skip to exact duration should report eof-reached: snap={:?}",
+            proxy.snapshot()
         );
     }
 }
