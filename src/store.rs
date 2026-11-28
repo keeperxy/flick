@@ -285,6 +285,16 @@ impl Settings {
         }
     }
 
+    /// After every video was removed with `remove_videos`: forgets the
+    /// folders and drops removal markers that guard no torrent, so the
+    /// settings file shrinks with the library. Markers with a torrent stay,
+    /// so its download does not add the file back.
+    pub fn forget_library(&mut self) {
+        self.library_folders = Some(Vec::new());
+        self.removed_videos.retain(|marker| marker.torrent.is_some());
+        self.invalidate();
+    }
+
     /// Library videos inside none of the library folders, such as videos
     /// opened or added one by one and finished downloads.
     pub fn videos_outside_folders(&self) -> usize {
@@ -2041,6 +2051,29 @@ mod tests {
             [PathBuf::from("/nas/anime"), PathBuf::from("/nas/movies 2")]
         );
         assert_eq!(settings.videos_outside_folders(), 2);
+    }
+
+    #[test]
+    fn forget_library_keeps_only_torrent_markers() {
+        let mut settings = Settings::default();
+        settings.add_library_folder(Path::new("/nas/movies"));
+        let plain = Path::new("/nas/movies/M.mkv");
+        let download = Path::new("/downloads/Show.mkv");
+        settings.add_video(plain);
+        settings.add_video(download);
+        settings.bind_torrent(download, &"ab".repeat(20), 0);
+        settings.remember(plain, 10.0, 100.0);
+        let all: Vec<_> = settings.library.iter().map(|v| v.path.clone()).collect();
+        settings.remove_videos(all.iter().map(PathBuf::as_path));
+        settings.forget_library();
+        assert!(settings.library.is_empty());
+        assert!(settings.recent.is_empty());
+        assert!(settings.library_folders().is_empty());
+        assert!(!settings.is_removed(plain));
+        assert!(settings.is_removed(download));
+        // A later open or import works as for a new video.
+        settings.add_video(plain);
+        assert!(settings.video(plain).is_some());
     }
 
     #[test]

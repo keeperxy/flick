@@ -425,6 +425,12 @@ impl Flick {
                 Action::Control(Control::AddFolder),
             ),
             command(
+                "x",
+                "Remove Everything from Library…",
+                None,
+                Action::Control(Control::RemoveAll),
+            ),
+            command(
                 "magnet",
                 "Paste Link to Download",
                 None,

@@ -733,6 +733,34 @@ impl Flick {
             )
             .into_any_element(),
         );
+        if !data.library.is_empty() || !data.library_folders().is_empty() {
+            rows.push(
+                row(
+                    &t,
+                    Some("x"),
+                    "Remove everything",
+                    Some(
+                        format!(
+                            "{} in the library. Files stay on disk",
+                            match data.library.len() {
+                                1 => "1 video".to_owned(),
+                                n => format!("{n} videos"),
+                            }
+                        )
+                        .into(),
+                    ),
+                    self.button(
+                        "library-remove-all",
+                        None,
+                        "Remove All…",
+                        false,
+                        cx,
+                        |this, window, cx| this.request_remove_all(window, cx),
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
         v_flex()
             .child(section_title(&t, "Library"))
             .child(group(&t, rows))

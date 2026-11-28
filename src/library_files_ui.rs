@@ -25,10 +25,12 @@ pub(super) struct LibraryFilesUiState {
     folder_removal: Option<FolderRemoval>,
 }
 
-/// Removing a library folder, waiting for an answer. The files stay on
-/// disk; only the folder, its library entries, and their history go.
+/// Removing a library folder, or the whole library, waiting for an answer.
+/// The files stay on disk; only folders, library entries, and their history
+/// go.
 struct FolderRemoval {
-    folder: PathBuf,
+    /// `None` removes everything.
+    folder: Option<PathBuf>,
     /// Library videos in the folder when the dialog opened.
     videos: Vec<PathBuf>,
 }
@@ -461,11 +463,46 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         let videos = self.store.data.videos_in_folders(&[folder.as_path()]);
+        self.open_folder_removal(Some(folder), videos, window, cx);
+    }
+
+    /// Asks to remove every video and folder from the library, such as when
+    /// a very large library makes Flick slow. The files stay on disk.
+    pub(super) fn request_remove_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let videos = self
+            .store
+            .data
+            .library
+            .iter()
+            .map(|video| video.path.clone())
+            .collect();
+        self.open_folder_removal(None, videos, window, cx);
+    }
+
+    fn open_folder_removal(
+        &mut self,
+        folder: Option<PathBuf>,
+        videos: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.card_menu = None;
         self.library_files_state.folder_removal = Some(FolderRemoval { folder, videos });
         let id = ElementId::from("folder-removal-close");
         self.control_handle(&id, cx).focus(window);
         cx.notify();
+    }
+
+    /// Whether the removal dialog has something to remove.
+    fn folder_removal_confirmable(&self) -> bool {
+        self.library_files_state
+            .folder_removal
+            .as_ref()
+            .is_some_and(|removal| {
+                removal.folder.is_some()
+                    || !removal.videos.is_empty()
+                    || !self.store.data.library_folders().is_empty()
+            })
     }
 
     fn confirm_folder_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -480,15 +517,30 @@ impl Flick {
         let Some(removal) = self.library_files_state.folder_removal.take() else {
             return;
         };
-        self.store.data.remove_library_folder(&removal.folder);
-        // Skip videos removed some other way since the dialog opened.
-        let videos: Vec<_> = removal
-            .videos
-            .into_iter()
-            .filter(|path| self.store.data.video(path).is_some())
-            .collect();
+        let videos: Vec<_> = match &removal.folder {
+            Some(folder) => {
+                self.store.data.remove_library_folder(folder);
+                // Skip videos removed some other way since the dialog opened.
+                removal
+                    .videos
+                    .into_iter()
+                    .filter(|path| self.store.data.video(path).is_some())
+                    .collect()
+            }
+            // Everything in the library now, including videos added since.
+            None => self
+                .store
+                .data
+                .library
+                .iter()
+                .map(|video| video.path.clone())
+                .collect(),
+        };
         if !videos.is_empty() {
             self.remove_library_records(&videos, window, cx);
+        }
+        if removal.folder.is_none() {
+            self.store.data.forget_library();
         }
         self.library_changed(cx);
         self.persist();
@@ -505,6 +557,7 @@ impl Flick {
         if self.library_files_state.folder_removal.is_none() {
             return false;
         }
+        let confirm = self.folder_removal_confirmable();
         let key = event.keystroke.key.as_str();
         cx.stop_propagation();
         let close = self.control_handle(&ElementId::from("folder-removal-close"), cx);
@@ -514,7 +567,7 @@ impl Flick {
             self.focus.focus(window);
             cx.notify();
         } else if key == "tab" {
-            if window.focused(cx).as_ref() == Some(&close) {
+            if confirm && window.focused(cx).as_ref() == Some(&close) {
                 accept.focus(window);
             } else {
                 close.focus(window);
@@ -522,7 +575,7 @@ impl Flick {
             self.keyboard_nav = true;
             cx.notify();
         } else if matches!(key, "enter" | "space") {
-            if window.focused(cx).as_ref() == Some(&accept) {
+            if confirm && window.focused(cx).as_ref() == Some(&accept) {
                 self.confirm_folder_removal(window, cx);
             } else {
                 self.library_files_state.folder_removal = None;
@@ -537,49 +590,79 @@ impl Flick {
         let removal = self.library_files_state.folder_removal.as_ref()?;
         let t = cx.theme();
         let count = removal.videos.len();
-        let message = match count {
-            0 => "Remove this folder from your library? None of its videos are in the library.".to_owned(),
-            1 => "Remove this folder and its 1 video from your library? The file stays on disk. Its viewing history and saved position are removed.".to_owned(),
-            n => format!("Remove this folder and its {n} videos, including those in subfolders, from your library? The files stay on disk. Their viewing history and saved positions are removed."),
+        let confirm = self.folder_removal_confirmable();
+        let videos = |n: usize| match n {
+            1 => "1 video".to_owned(),
+            n => format!("{n} videos"),
         };
-        let actions = h_flex()
-            .gap_2()
-            .justify_end()
-            .child(self.button(
-                "folder-removal-close",
-                None,
-                "Cancel",
-                false,
-                cx,
-                |this, window, cx| {
-                    this.library_files_state.folder_removal = None;
-                    this.focus.focus(window);
-                    cx.notify();
+        let (title, detail, message, label) = match &removal.folder {
+            Some(folder) => (
+                "Remove Library Folder",
+                folder.display().to_string(),
+                match count {
+                    0 => "Remove this folder from your library? None of its videos are in the library.".to_owned(),
+                    1 => "Remove this folder and its 1 video from your library? The file stays on disk. Its viewing history and saved position are removed.".to_owned(),
+                    n => format!("Remove this folder and its {n} videos, including those in subfolders, from your library? The files stay on disk. Their viewing history and saved positions are removed."),
                 },
-            ))
-            .child(self.button(
-                "folder-removal-confirm",
-                None,
                 match count {
                     0 => "Remove Folder".to_owned(),
-                    1 => "Remove Folder and 1 Video".to_owned(),
-                    n => format!("Remove Folder and {n} Videos"),
+                    n => format!("Remove Folder and {}", videos(n)),
                 },
+            ),
+            None => {
+                let folders = self.store.data.library_folders().len();
+                let what = match (count, folders) {
+                    (0, 0) => String::new(),
+                    (n, 0) => videos(n),
+                    (0, 1) => "1 folder".to_owned(),
+                    (0, f) => format!("{f} folders"),
+                    (n, 1) => format!("{} and 1 folder", videos(n)),
+                    (n, f) => format!("{} and {f} folders", videos(n)),
+                };
+                (
+                    "Remove Everything from Library",
+                    what.clone(),
+                    if confirm {
+                        "Remove every video and folder from your library? The files stay on disk. All viewing history and saved positions of these videos are removed. Add folders again to bring videos back.".to_owned()
+                    } else {
+                        "Your library is already empty.".to_owned()
+                    },
+                    format!("Remove {what}"),
+                )
+            }
+        };
+        let mut actions = h_flex().gap_2().justify_end().child(self.button(
+            "folder-removal-close",
+            None,
+            if confirm { "Cancel" } else { "Close" },
+            false,
+            cx,
+            |this, window, cx| {
+                this.library_files_state.folder_removal = None;
+                this.focus.focus(window);
+                cx.notify();
+            },
+        ));
+        if confirm {
+            actions = actions.child(self.button(
+                "folder-removal-confirm",
+                None,
+                label,
                 true,
                 cx,
                 |this, window, cx| this.confirm_folder_removal(window, cx),
             ));
+        }
+        let mut body = Vec::new();
+        if !detail.is_empty() {
+            body.push(div().text_color(t.muted).child(detail).into_any_element());
+        }
+        body.push(div().child(message).into_any_element());
         Some(super::chrome_ui::dialog(
             t,
             "folder-removal-overlay",
-            "Remove Library Folder",
-            vec![
-                div()
-                    .text_color(t.muted)
-                    .child(removal.folder.display().to_string())
-                    .into_any_element(),
-                div().child(message).into_any_element(),
-            ],
+            title,
+            body,
             actions,
         ))
     }
@@ -624,12 +707,15 @@ impl Flick {
             self.removal_generations
                 .insert(path.clone(), self.library_removal_epoch);
         }
+        // One pass over the poster queues, so removing thousands stays fast.
+        let removed: HashSet<&Path> = affected.iter().map(|(path, _)| path.as_path()).collect();
+        self.thumbnails.cancel_many(&removed);
+        self.poster_queue
+            .retain(|queued| !removed.contains(queued.as_path()));
         // Clear an owning active path before any later persist/remember can run.
         for (path, poster) in &affected {
             let _ = self.release_library_playback(path, window, cx);
-            self.thumbnails.cancel(path);
             self.poster_requests.remove(path);
-            self.poster_queue.retain(|queued| queued != path);
             self.library_files_state.unavailable.remove(path);
             self.library_files_state.generations.remove(path);
             if let Some(poster) = poster {

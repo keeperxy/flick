@@ -179,6 +179,25 @@ impl Thumbnails {
         self.shared.wake.notify_one();
     }
 
+    /// `cancel` for many videos at once, in one pass over the queue.
+    pub fn cancel_many(&self, videos: &std::collections::HashSet<&Path>) {
+        if videos.is_empty() {
+            return;
+        }
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.queue.retain(|(path, _)| !videos.contains(path.as_path()));
+        state
+            .results
+            .retain(|poster| !videos.contains(poster.video.as_path()));
+        if let Some((path, cancel)) = &state.active
+            && videos.contains(path.as_path())
+        {
+            cancel.store(true, Ordering::Release);
+            state.close = true;
+        }
+        self.shared.wake.notify_one();
+    }
+
     /// Cancels queued AND active requests and releases undrained results.
     pub fn cancel_pending(&self) {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
