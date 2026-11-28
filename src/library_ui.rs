@@ -445,10 +445,11 @@ impl Flick {
         self.importing = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let (videos, torrents, errors) = cx
+            let (videos, folders, torrents, errors) = cx
                 .background_executor()
                 .spawn(async move {
                     let mut videos = Vec::new();
+                    let mut folders = Vec::new();
                     let mut torrents = Vec::new();
                     let mut errors = Vec::new();
                     for path in paths {
@@ -459,7 +460,10 @@ impl Flick {
                             torrents.push(path);
                         } else if path.is_dir() {
                             match flick::library::scan_folder(&path) {
-                                Ok(found) => videos.extend(found),
+                                Ok(found) => {
+                                    videos.extend(found);
+                                    folders.push(path.canonicalize().unwrap_or(path));
+                                }
                                 Err(error) => errors
                                     .push(format!("Could not add {}: {error:#}", path.display())),
                             }
@@ -471,11 +475,14 @@ impl Flick {
                             }
                         }
                     }
-                    (videos, torrents, errors)
+                    (videos, folders, torrents, errors)
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.importing = false;
+                for folder in &folders {
+                    this.store.data.add_library_folder(folder);
+                }
                 this.library_files_restored(videos.iter());
                 this.store.data.restore_videos(videos);
                 this.library_changed(cx);
@@ -946,12 +953,17 @@ impl Flick {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { flick::library::scan_folder(&path) })
+                .spawn(async move {
+                    // Video paths are canonical, so the folder is too.
+                    let folder = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    flick::library::scan_folder(&path).map(|paths| (folder, paths))
+                })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.importing = false;
                 match result {
-                    Ok(paths) => {
+                    Ok((folder, paths)) => {
+                        this.store.data.add_library_folder(&folder);
                         this.library_files_restored(paths.iter());
                         this.store.data.restore_videos(paths);
                         this.library_changed(cx);

@@ -425,12 +425,6 @@ impl Flick {
                 Action::Control(Control::AddFolder),
             ),
             command(
-                "folder-minus",
-                "Remove Folder from Library…",
-                None,
-                Action::Control(Control::RemoveFolder),
-            ),
-            command(
                 "magnet",
                 "Paste Link to Download",
                 None,

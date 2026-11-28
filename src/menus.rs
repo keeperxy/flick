@@ -29,7 +29,6 @@ commands!(
     OpenUrl,
     AddVideos,
     AddFolder,
-    RemoveFolder,
     PlayFolder,
     PasteLink,
     Settings,
@@ -102,9 +101,18 @@ fn run(cx: &mut App, command: Command) {
         return;
     };
     let (root, window) = (target.root.clone(), target.window);
-    let _ = window.update(cx, |_, window, cx| {
-        if let Some(root) = root.upgrade() {
-            root.update(cx, |flick, cx| flick.menu_command(command, window, cx));
+    // GPUI dispatches a menu action while it updates the active window, and
+    // takes that window out of its map for the update, so updating it here
+    // would fail silently and the menu item would do nothing. Run after the
+    // dispatch instead.
+    cx.defer(move |cx| {
+        let result = window.update(cx, |_, window, cx| {
+            if let Some(root) = root.upgrade() {
+                root.update(cx, |flick, cx| flick.menu_command(command, window, cx));
+            }
+        });
+        if let Err(error) = result {
+            tracing::warn!(?command, %error, "Could not run a menu command");
         }
     });
 }
@@ -128,7 +136,6 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Add Videos to Library…", AddVideos),
                 MenuItem::action("Add Folder to Library…", AddFolder),
-                MenuItem::action("Remove Folder from Library…", RemoveFolder),
                 MenuItem::action("Paste Link to Download", PasteLink),
             ],
         },

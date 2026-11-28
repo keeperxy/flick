@@ -333,7 +333,6 @@ enum Control {
     Library,
     AddVideos,
     AddFolder,
-    RemoveFolder,
     PlayFolder,
     Share,
     PasteMagnet,
@@ -1774,7 +1773,6 @@ impl Flick {
             M::OpenVideo => Control::Open,
             M::AddVideos => Control::AddVideos,
             M::AddFolder => Control::AddFolder,
-            M::RemoveFolder => Control::RemoveFolder,
             M::PlayFolder => Control::PlayFolder,
             M::PasteLink => Control::PasteMagnet,
             M::PlayPause => Control::Play,
@@ -2896,7 +2894,6 @@ impl Flick {
             }
             Control::AddVideos => self.pick_library(false, false, window, cx),
             Control::AddFolder => self.pick_library(true, false, window, cx),
-            Control::RemoveFolder => self.pick_folder_to_remove(window, cx),
             Control::PlayFolder => self.pick_folder_to_play(window, cx),
             Control::Share => self.open_share(window, cx),
             Control::PasteMagnet => self.paste_link(cx),

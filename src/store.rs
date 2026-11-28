@@ -58,6 +58,11 @@ pub struct Settings {
     /// Unverified files retain their safety gate after transfer ownership ends.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unverified_torrent_files: Vec<UnverifiedTorrentFile>,
+    /// Folders added with "Add Folder…", none inside another. Removing one
+    /// removes its videos. `None` only in settings saved before folders were
+    /// recorded; loading derives them from the library once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_folders: Option<Vec<PathBuf>>,
     /// Videos played from "Play Folder…" that were not in the library.
     /// Playing them keeps them out of the library and history; an explicit
     /// open or import takes them out of this set. Never saved.
@@ -145,6 +150,7 @@ impl Default for Settings {
             torrent_history: Vec::new(),
             removed_videos: Vec::new(),
             unverified_torrent_files: Vec::new(),
+            library_folders: None,
             transient: Default::default(),
             cache: index::Cache::default(),
         }
@@ -249,6 +255,70 @@ impl Settings {
             .ok()
             .filter(|key| !key.trim().is_empty())
             .unwrap_or_else(|| self.opensubtitles_key.trim().to_owned())
+    }
+
+    /// The library's folders, sorted, none inside another.
+    pub fn library_folders(&self) -> &[PathBuf] {
+        self.library_folders.as_deref().unwrap_or_default()
+    }
+
+    /// Records `folder` as a library folder. A folder inside a known one
+    /// changes nothing; known folders inside it are replaced by it.
+    pub fn add_library_folder(&mut self, folder: &Path) {
+        if folder.as_os_str().is_empty() {
+            return;
+        }
+        let folders = self.library_folders.get_or_insert_with(Vec::new);
+        if folders.iter().any(|known| folder.starts_with(known)) {
+            return;
+        }
+        folders.retain(|known| !known.starts_with(folder));
+        folders.push(folder.to_owned());
+        folders.sort();
+    }
+
+    /// Forgets a library folder. Its videos are removed separately, with
+    /// `remove_videos`, so playback and posters can be released first.
+    pub fn remove_library_folder(&mut self, folder: &Path) {
+        if let Some(folders) = &mut self.library_folders {
+            folders.retain(|known| known != folder);
+        }
+    }
+
+    /// Library videos inside none of the library folders, such as videos
+    /// opened or added one by one and finished downloads.
+    pub fn videos_outside_folders(&self) -> usize {
+        let folders = self.library_folders();
+        self.library
+            .iter()
+            .filter(|video| !folders.iter().any(|folder| video.path.starts_with(folder)))
+            .count()
+    }
+
+    /// Settings saved before folders were recorded get the folders that
+    /// hold library videos, without folders inside others. A later "Add
+    /// Folder…" of a parent folder merges them.
+    fn migrate_library_folders(&mut self) {
+        if self.library_folders.is_some() {
+            return;
+        }
+        let mut parents: Vec<PathBuf> = self
+            .library
+            .iter()
+            .filter(|video| video.path.is_absolute())
+            .filter_map(|video| video.path.parent().map(Path::to_owned))
+            .filter(|parent| parent.parent().is_some())
+            .collect();
+        parents.sort();
+        parents.dedup();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for parent in parents {
+            // Sorted, so an enclosing folder comes before the folders in it.
+            if !folders.iter().any(|known| parent.starts_with(known)) {
+                folders.push(parent);
+            }
+        }
+        self.library_folders = Some(folders);
     }
 
     /// Videos of a played folder that are not in the library stay out of
@@ -850,6 +920,7 @@ impl Settings {
 
     fn sanitize(&mut self) {
         self.invalidate();
+        self.migrate_library_folders();
         self.sanitize_torrent_quarantine();
         let valid_identity = |identity: &mut TorrentIdentity| {
             identity.infohash = identity.infohash.to_ascii_lowercase();
@@ -1924,6 +1995,80 @@ mod tests {
         // Unknown details are not written to settings.
         let json = serde_json::to_string(&video(0, 0)).unwrap();
         assert!(!json.contains("poster") && !json.contains("duration"));
+    }
+
+    #[test]
+    fn library_folders_merge_nested_folders_and_count_other_videos() {
+        let mut settings = Settings::default();
+        assert!(settings.library_folders().is_empty());
+        settings.add_library_folder(Path::new("/nas/anime/Show A"));
+        settings.add_library_folder(Path::new("/nas/anime/Show B"));
+        settings.add_library_folder(Path::new("/nas/movies"));
+        // Inside a known folder: nothing changes.
+        settings.add_library_folder(Path::new("/nas/movies/Trilogy"));
+        // A sibling with a longer name is a different folder.
+        settings.add_library_folder(Path::new("/nas/movies 2"));
+        assert_eq!(
+            settings.library_folders(),
+            [
+                PathBuf::from("/nas/anime/Show A"),
+                PathBuf::from("/nas/anime/Show B"),
+                PathBuf::from("/nas/movies"),
+                PathBuf::from("/nas/movies 2"),
+            ]
+        );
+        // A parent replaces the folders inside it.
+        settings.add_library_folder(Path::new("/nas/anime"));
+        assert_eq!(
+            settings.library_folders(),
+            [
+                PathBuf::from("/nas/anime"),
+                PathBuf::from("/nas/movies"),
+                PathBuf::from("/nas/movies 2"),
+            ]
+        );
+        for path in ["/nas/anime/Show A/E1.mkv", "/nas/movies/M.mkv", "/tmp/clip.mp4"] {
+            settings.add_video(Path::new(path));
+        }
+        assert_eq!(settings.videos_outside_folders(), 1);
+        settings.remove_library_folder(Path::new("/nas/movies"));
+        assert_eq!(
+            settings.library_folders(),
+            [PathBuf::from("/nas/anime"), PathBuf::from("/nas/movies 2")]
+        );
+        assert_eq!(settings.videos_outside_folders(), 2);
+    }
+
+    #[test]
+    fn old_settings_derive_library_folders_once() {
+        let json = serde_json::json!({
+            "library": [
+                {"path": "/nas/anime/Show A/Season 1/E1.mkv", "title": "E1"},
+                {"path": "/nas/anime/Show A/E0.mkv", "title": "E0"},
+                {"path": "/nas/anime/Show B/E1.mkv", "title": "E1"},
+                {"path": "/Users/me/Downloads/crypt/Movie.mkv", "title": "Movie"},
+                {"path": "/clip.mp4", "title": "clip"},
+                {"path": "relative.mkv", "title": "relative"},
+            ]
+        });
+        let mut settings: Settings = serde_json::from_value(json).unwrap();
+        settings.sanitize();
+        assert_eq!(
+            settings.library_folders(),
+            [
+                PathBuf::from("/Users/me/Downloads/crypt"),
+                PathBuf::from("/nas/anime/Show A"),
+                PathBuf::from("/nas/anime/Show B"),
+            ]
+        );
+        // Once recorded, an empty list stays empty.
+        settings.remove_library_folder(Path::new("/Users/me/Downloads/crypt"));
+        settings.remove_library_folder(Path::new("/nas/anime/Show A"));
+        settings.remove_library_folder(Path::new("/nas/anime/Show B"));
+        let saved = serde_json::to_value(&settings).unwrap();
+        let mut loaded: Settings = serde_json::from_value(saved).unwrap();
+        loaded.sanitize();
+        assert!(loaded.library_folders().is_empty());
     }
 
     #[test]

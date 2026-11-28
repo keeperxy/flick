@@ -25,11 +25,11 @@ pub(super) struct LibraryFilesUiState {
     folder_removal: Option<FolderRemoval>,
 }
 
-/// "Remove Folder from Library…" waiting for an answer. The files stay on
-/// disk; only library entries and their history are removed.
+/// Removing a library folder, waiting for an answer. The files stay on
+/// disk; only the folder, its library entries, and their history go.
 struct FolderRemoval {
     folder: PathBuf,
-    /// Library videos in the folder when it was picked.
+    /// Library videos in the folder when the dialog opened.
     videos: Vec<PathBuf>,
 }
 
@@ -452,50 +452,20 @@ impl Flick {
         cx.notify();
     }
 
-    /// Asks for a folder, then confirms removing every library video in it
-    /// or below it. Folder imports keep no folder record, so this matches
-    /// the videos' paths instead.
-    pub(super) fn pick_folder_to_remove(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Remove from Library".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let folder = match receiver.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Ok(None)) => None,
-                _ => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.error = Some("The folder picker could not open.".into());
-                        cx.notify();
-                    });
-                    None
-                }
-            };
-            let Some(folder) = folder else {
-                return;
-            };
-            // Imported paths are canonical; the picked one may not be.
-            let canonical = {
-                let folder = folder.clone();
-                cx.background_executor()
-                    .spawn(async move { folder.canonicalize().ok() })
-                    .await
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                let mut folders = vec![folder.as_path()];
-                folders.extend(canonical.as_deref().filter(|c| *c != folder.as_path()));
-                let videos = this.store.data.videos_in_folders(&folders);
-                this.card_menu = None;
-                this.library_files_state.folder_removal = Some(FolderRemoval { folder, videos });
-                let id = ElementId::from("folder-removal-close");
-                this.control_handle(&id, cx).focus(window);
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Asks to remove a library folder and every library video in it or
+    /// below it. The files stay on disk.
+    pub(super) fn request_folder_removal(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let videos = self.store.data.videos_in_folders(&[folder.as_path()]);
+        self.card_menu = None;
+        self.library_files_state.folder_removal = Some(FolderRemoval { folder, videos });
+        let id = ElementId::from("folder-removal-close");
+        self.control_handle(&id, cx).focus(window);
+        cx.notify();
     }
 
     fn confirm_folder_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -510,7 +480,8 @@ impl Flick {
         let Some(removal) = self.library_files_state.folder_removal.take() else {
             return;
         };
-        // Skip videos removed some other way since the folder was picked.
+        self.store.data.remove_library_folder(&removal.folder);
+        // Skip videos removed some other way since the dialog opened.
         let videos: Vec<_> = removal
             .videos
             .into_iter()
@@ -518,9 +489,9 @@ impl Flick {
             .collect();
         if !videos.is_empty() {
             self.remove_library_records(&videos, window, cx);
-            self.library_changed(cx);
-            self.persist();
         }
+        self.library_changed(cx);
+        self.persist();
         self.focus.focus(window);
         cx.notify();
     }
@@ -531,10 +502,9 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(removal) = &self.library_files_state.folder_removal else {
+        if self.library_files_state.folder_removal.is_none() {
             return false;
-        };
-        let confirm = !removal.videos.is_empty();
+        }
         let key = event.keystroke.key.as_str();
         cx.stop_propagation();
         let close = self.control_handle(&ElementId::from("folder-removal-close"), cx);
@@ -544,7 +514,7 @@ impl Flick {
             self.focus.focus(window);
             cx.notify();
         } else if key == "tab" {
-            if confirm && window.focused(cx).as_ref() == Some(&close) {
+            if window.focused(cx).as_ref() == Some(&close) {
                 accept.focus(window);
             } else {
                 close.focus(window);
@@ -552,7 +522,7 @@ impl Flick {
             self.keyboard_nav = true;
             cx.notify();
         } else if matches!(key, "enter" | "space") {
-            if confirm && window.focused(cx).as_ref() == Some(&accept) {
+            if window.focused(cx).as_ref() == Some(&accept) {
                 self.confirm_folder_removal(window, cx);
             } else {
                 self.library_files_state.folder_removal = None;
@@ -568,40 +538,41 @@ impl Flick {
         let t = cx.theme();
         let count = removal.videos.len();
         let message = match count {
-            0 => "No videos in your library are in this folder.".to_owned(),
-            1 => "Remove 1 video in this folder from your library? The file stays on disk. Its viewing history and saved position are removed.".to_owned(),
-            n => format!("Remove {n} videos in this folder and its subfolders from your library? The files stay on disk. Their viewing history and saved positions are removed."),
+            0 => "Remove this folder from your library? None of its videos are in the library.".to_owned(),
+            1 => "Remove this folder and its 1 video from your library? The file stays on disk. Its viewing history and saved position are removed.".to_owned(),
+            n => format!("Remove this folder and its {n} videos, including those in subfolders, from your library? The files stay on disk. Their viewing history and saved positions are removed."),
         };
-        let mut actions = h_flex().gap_2().justify_end().child(self.button(
-            "folder-removal-close",
-            None,
-            if count == 0 { "Close" } else { "Cancel" },
-            false,
-            cx,
-            |this, window, cx| {
-                this.library_files_state.folder_removal = None;
-                this.focus.focus(window);
-                cx.notify();
-            },
-        ));
-        if count > 0 {
-            actions = actions.child(self.button(
+        let actions = h_flex()
+            .gap_2()
+            .justify_end()
+            .child(self.button(
+                "folder-removal-close",
+                None,
+                "Cancel",
+                false,
+                cx,
+                |this, window, cx| {
+                    this.library_files_state.folder_removal = None;
+                    this.focus.focus(window);
+                    cx.notify();
+                },
+            ))
+            .child(self.button(
                 "folder-removal-confirm",
                 None,
-                if count == 1 {
-                    "Remove 1 Video".to_owned()
-                } else {
-                    format!("Remove {count} Videos")
+                match count {
+                    0 => "Remove Folder".to_owned(),
+                    1 => "Remove Folder and 1 Video".to_owned(),
+                    n => format!("Remove Folder and {n} Videos"),
                 },
                 true,
                 cx,
                 |this, window, cx| this.confirm_folder_removal(window, cx),
             ));
-        }
         Some(super::chrome_ui::dialog(
             t,
             "folder-removal-overlay",
-            "Remove Folder from Library",
+            "Remove Library Folder",
             vec![
                 div()
                     .text_color(t.muted)

@@ -1,5 +1,6 @@
-//! The Settings page: appearance, accessibility, playback, transfers, remote
-//! libraries, subtitles, and setup, plus the Keyboard Shortcuts page.
+//! The Settings page: library folders, appearance, accessibility, playback,
+//! transfers, remote libraries, subtitles, and setup, plus the Keyboard
+//! Shortcuts page.
 
 use super::{
     chrome_ui::{group, notice, row, section_title},
@@ -288,6 +289,8 @@ impl Flick {
         v_flex()
             .w_full()
             .max_w(px(760.))
+            .child(self.library_settings(cx))
+            .child(div().h(px(24.)))
             .child(section_title(&t, "Appearance"))
             .child(
                 div()
@@ -633,6 +636,107 @@ impl Flick {
         }
         v_flex()
             .child(section_title(&t, "Audio"))
+            .child(group(&t, rows))
+    }
+
+    /// The library's folders with their video counts. Removing one removes
+    /// its videos too, after a confirmation.
+    fn library_settings(&self, cx: &Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let data = &self.store.data;
+        let mut rows = Vec::new();
+        for (index, folder) in data.library_folders().iter().enumerate() {
+            let count = data
+                .library
+                .iter()
+                .filter(|video| video.path.starts_with(folder))
+                .count();
+            let detail = format!(
+                "{} · {}",
+                folder.display(),
+                match count {
+                    1 => "1 video".to_owned(),
+                    n => format!("{n} videos"),
+                }
+            );
+            let (rescan, remove) = (folder.clone(), folder.clone());
+            let actions = h_flex()
+                .gap_1()
+                .child(self.icon_button(
+                    ("library-folder-rescan", index),
+                    "rotate-cw",
+                    format!("Add new videos from {}", folder.display()),
+                    cx,
+                    move |this, window, cx| this.import_folder(rescan.clone(), window, cx),
+                ))
+                .child(self.icon_button(
+                    ("library-folder-remove", index),
+                    "x",
+                    format!("Remove {} from the library", folder.display()),
+                    cx,
+                    move |this, window, cx| {
+                        this.request_folder_removal(remove.clone(), window, cx)
+                    },
+                ));
+            rows.push(
+                row(
+                    &t,
+                    Some("folder-open"),
+                    folder
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| folder.display().to_string()),
+                    Some(detail.into()),
+                    actions,
+                )
+                .into_any_element(),
+            );
+        }
+        let outside = data.videos_outside_folders();
+        if outside > 0 {
+            rows.push(
+                row(
+                    &t,
+                    Some("film"),
+                    "Other videos",
+                    Some(
+                        match outside {
+                            1 => "1 video opened, added, or downloaded on its own".to_owned(),
+                            n => format!("{n} videos opened, added, or downloaded on their own"),
+                        }
+                        .into(),
+                    ),
+                    div(),
+                )
+                .into_any_element(),
+            );
+        }
+        rows.push(
+            row(
+                &t,
+                Some("folder-plus"),
+                "Library folders",
+                Some(
+                    if data.library_folders().is_empty() {
+                        "None yet. Videos in added folders and their subfolders join the library"
+                    } else {
+                        "Adding a folder that holds listed folders merges them"
+                    }
+                    .into(),
+                ),
+                self.button(
+                    "library-folder-add",
+                    Some("folder-plus"),
+                    "Add Folder…",
+                    false,
+                    cx,
+                    |this, window, cx| this.handle(Control::AddFolder, window, cx),
+                ),
+            )
+            .into_any_element(),
+        );
+        v_flex()
+            .child(section_title(&t, "Library"))
             .child(group(&t, rows))
     }
 
