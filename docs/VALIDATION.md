@@ -6,6 +6,18 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Remove Folder from Library on 2026-11-28
+
+"Add Folder…" imports each video and keeps no folder record, so a folder added by mistake could only be removed video by video. The File menu and the command palette now offer "Remove Folder from Library…". It asks for a folder, finds library videos at or below it by the picked and the canonical path, and removes them after a confirmation dialog. Files stay on disk; viewing history and saved positions of those videos are removed, as with "Remove from Library".
+
+Tested branch `remove-folder-from-library` (`18e281a`, based on `a9ca205`) on `mac2d2`, with a shared target directory.
+
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
+- `cargo fmt --all -- --check`: the touched code is formatted. The check still fails on `main` (`a9ca205`) in `bufferbutler.rs`, `playback_actor.rs`, `player_ui.rs`, `ui.rs`, `library_files_ui.rs`, and `tests/bufferbutler.rs`; those hunks predate this change and were left alone.
+- `FLICK_AUDIO=null cargo test --locked --features runtime-shaders --all-targets`: 143 library unit tests (1 ignored), 333 desktop unit tests (17 ignored), 12 BufferButler, 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests passed. The new `store::tests::videos_in_folders_match_whole_components_below_the_folder` covers subfolders, a sibling folder with a longer name, the canonical path, and an empty path. The desktop run is the `runtime-shaders` configuration, not a shipping build.
+- `cargo build --locked --features runtime-shaders --bin flick`: passed.
+- Not done: the folder picker and dialog were not opened in a running app, nothing played, and the change was not installed on Akira.
+
 ### BufferButler loopback playback bridge on 2026-11-27
 
 Tested the `keeperxy/flick` BufferButler bridge changes (based on upstream `0ded892`, verified at `6a6fb3d` / `bb8a21a` before squash-merging to `main`) on `mac2d2` (Apple Silicon, macOS 27.2, Xcode 27.1 without the separate Metal Toolchain, Rust 1.99.0 via Homebrew rustup, Homebrew mpv `0.42.0_1` providing `/opt/homebrew/opt/mpv/lib/libmpv.2.dylib` client API `2.6`). Reviewed with `$sol-loop` (`codex/gpt-6.2-sol` high, approved) and `$council` (`claudeAgent/claude-opus-5-5` high 9/10 approve, `codex/gpt-6.2-astra` high 9/10 approve).
