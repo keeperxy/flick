@@ -6,6 +6,17 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Library folders and menu bar fix installed on Akira on 2026-11-28
+
+Built `0078176` on Akira (same toolchain as the entry below).
+
+- `cargo build --locked --release` over SSH: passed.
+- `scripts/package-macos.sh --no-dmg --force --skip-build` with the Apple Development identity, run in the logged-in GUI Terminal started with AppleScript: packaged and signed with the hardened runtime, with no keychain password. `scripts/package-macos.sh --verify`: passed.
+- Installed by copying the bundle next to `/Applications/Flick.app`, moving the old one to the Trash as `Flick-before-library-folders-20261128-214154.app`, and renaming the new one into place. Flick was not running. `codesign --verify --deep --strict` passed.
+- `FLICK_AUDIO=null /Applications/Flick.app/Contents/MacOS/flick --smoke-test` on a generated clip: passed, 6 frames, first frame 11 ms (software presentation), `videotoolbox-copy`.
+- Recorded `0078176` as the built Flick commit in Akira's `akira-app-builds.json`.
+- Not done: the window was not opened, so the Settings Library section, folder removal, and the menu bar fix were not tried interactively.
+
 ### Library folders in Settings and menu bar commands on 2026-11-28
 
 "Add Folder…" (the picker, the library toolbar, and a dropped folder) now records the folder. Settings starts with a Library section listing each folder with its path and video count, a button to add new videos from it again, and a remove button. Removing a folder opens a confirmation and then removes the folder and every library video in it or its subfolders; files stay on disk. Adding a folder that holds listed folders replaces them; adding one inside a listed folder changes nothing. Videos outside every folder are counted in an "Other videos" row. Settings saved before this have no folder list; loading derives the folders that directly hold library videos, without nested ones, once. The "Remove Folder from Library…" picker command from earlier today was removed.
