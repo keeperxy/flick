@@ -6,6 +6,18 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Play Folder on 2026-11-28
+
+The File menu and the command palette now offer "Play Folder…". It reads every video in a folder and its subfolders, skips hidden files such as macOS `._` resource forks, sorts the paths folder by folder in reading order (`Season 2/E9` before `Season 2/E10` before `Season 10/E1`), queues them, and plays the first, so Next, Previous, and the up-next prompt step through the folder. Videos that were not already in the library stay out of it and out of history and saved positions: the store keeps them in an unsaved transient set that `add_video`, `add_videos`, `remember`, and `mark_watched` respect. Opening such a video with "Open Video…" or importing it adds it normally, and the next played folder replaces the set.
+
+Tested branch `play-folder` (`b4a0b1c`, based on `282b7ae`) on `mac2d2`, with a shared target directory.
+
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
+- `cargo fmt --all -- --check`: no new hunks; the same pre-existing hunks as on `282b7ae` remain.
+- `FLICK_AUDIO=null cargo test --locked --features runtime-shaders --all-targets`: 143 library unit tests (1 ignored), 335 desktop unit tests (17 ignored), 12 BufferButler, 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests passed. New tests: `queue::tests::paths_sort_folder_by_folder_as_people_read_them` and `store::tests::transient_videos_stay_out_of_the_library_until_opened_explicitly`.
+- `cargo build --locked --features runtime-shaders --bin flick`: passed.
+- Not done: the folder picker was not opened in a running app, nothing played, and the change was not installed on Akira.
+
 ### Remove Folder from Library on 2026-11-28
 
 "Add Folder…" imports each video and keeps no folder record, so a folder added by mistake could only be removed video by video. The File menu and the command palette now offer "Remove Folder from Library…". It asks for a folder, finds library videos at or below it by the picked and the canonical path, and removes them after a confirmation dialog. Files stay on disk; viewing history and saved positions of those videos are removed, as with "Remove from Library".
