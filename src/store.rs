@@ -643,6 +643,22 @@ impl Settings {
         self.remove_videos(std::iter::once(path))
     }
 
+    /// Library videos stored in `folder` or any folder below it, in library
+    /// order. Matching is by whole path components, so `/a/Show` does not
+    /// match `/a/Show 2`. Folder imports store canonical paths, so callers
+    /// pass both the picked and the canonical folder when they differ.
+    pub fn videos_in_folders(&self, folders: &[&Path]) -> Vec<PathBuf> {
+        self.library
+            .iter()
+            .filter(|video| {
+                folders
+                    .iter()
+                    .any(|folder| !folder.as_os_str().is_empty() && video.path.starts_with(folder))
+            })
+            .map(|video| video.path.clone())
+            .collect()
+    }
+
     /// Remove a filesystem batch with one membership/index invalidation.
     pub fn remove_videos<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) -> bool {
         use std::collections::{HashMap, HashSet};
@@ -1879,6 +1895,37 @@ mod tests {
         // Unknown details are not written to settings.
         let json = serde_json::to_string(&video(0, 0)).unwrap();
         assert!(!json.contains("poster") && !json.contains("duration"));
+    }
+
+    #[test]
+    fn videos_in_folders_match_whole_components_below_the_folder() {
+        let mut settings = Settings::default();
+        for name in [
+            "/media/Show/S01E01.mkv",
+            "/media/Show/Season 2/S02E01.mkv",
+            "/media/Show 2/S01E01.mkv",
+            "/media/Movie.mkv",
+            "/private/media/Other/Clip.mp4",
+        ] {
+            settings.add_video(Path::new(name));
+        }
+        let mut found = settings.videos_in_folders(&[Path::new("/media/Show")]);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                PathBuf::from("/media/Show/S01E01.mkv"),
+                PathBuf::from("/media/Show/Season 2/S02E01.mkv"),
+            ]
+        );
+        // The picked folder and its canonical form both count.
+        let found = settings
+            .videos_in_folders(&[Path::new("/media/Other"), Path::new("/private/media/Other")]);
+        assert_eq!(found, [PathBuf::from("/private/media/Other/Clip.mp4")]);
+        assert!(settings.videos_in_folders(&[Path::new("")]).is_empty());
+        assert!(settings
+            .videos_in_folders(&[Path::new("/elsewhere")])
+            .is_empty());
     }
 
     #[test]

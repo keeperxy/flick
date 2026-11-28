@@ -36,6 +36,7 @@ embedded_icons!(
     "download",
     "share-2",
     "folder-plus",
+    "folder-minus",
     "house",
     "palette",
     "square",

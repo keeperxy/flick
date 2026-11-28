@@ -333,6 +333,7 @@ enum Control {
     Library,
     AddVideos,
     AddFolder,
+    RemoveFolder,
     Share,
     PasteMagnet,
 }
@@ -1770,6 +1771,7 @@ impl Flick {
             M::OpenVideo => Control::Open,
             M::AddVideos => Control::AddVideos,
             M::AddFolder => Control::AddFolder,
+            M::RemoveFolder => Control::RemoveFolder,
             M::PasteLink => Control::PasteMagnet,
             M::PlayPause => Control::Play,
             M::SeekBack => Control::Back,
@@ -2884,6 +2886,7 @@ impl Flick {
             }
             Control::AddVideos => self.pick_library(false, false, window, cx),
             Control::AddFolder => self.pick_library(true, false, window, cx),
+            Control::RemoveFolder => self.pick_folder_to_remove(window, cx),
             Control::Share => self.open_share(window, cx),
             Control::PasteMagnet => self.paste_link(cx),
             Control::Open => self.pick(Pick::Video, window, cx),
@@ -3392,6 +3395,7 @@ impl Flick {
             return;
         }
         if self.handle_library_delete_key(event, window, cx)
+            || self.handle_folder_removal_key(event, window, cx)
             || self.handle_transfer_delete_key(event, window, cx)
         {
             return;
@@ -4016,6 +4020,7 @@ impl Render for Flick {
             .children(self.card_menu_panel(cx))
             .children(self.palette_view(window, cx))
             .children(self.library_delete_panel(cx))
+            .children(self.folder_removal_panel(cx))
             .children(self.transfer_delete_panel(cx));
         self.window_frame(root.into_any_element(), window, cx)
     }
