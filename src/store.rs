@@ -2027,7 +2027,11 @@ mod tests {
                 PathBuf::from("/nas/movies 2"),
             ]
         );
-        for path in ["/nas/anime/Show A/E1.mkv", "/nas/movies/M.mkv", "/tmp/clip.mp4"] {
+        for path in [
+            "/nas/anime/Show A/E1.mkv",
+            "/nas/movies/M.mkv",
+            "/tmp/clip.mp4",
+        ] {
             settings.add_video(Path::new(path));
         }
         assert_eq!(settings.videos_outside_folders(), 1);

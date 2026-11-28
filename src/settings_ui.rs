@@ -674,9 +674,7 @@ impl Flick {
                     "x",
                     format!("Remove {} from the library", folder.display()),
                     cx,
-                    move |this, window, cx| {
-                        this.request_folder_removal(remove.clone(), window, cx)
-                    },
+                    move |this, window, cx| this.request_folder_removal(remove.clone(), window, cx),
                 ));
             rows.push(
                 row(
