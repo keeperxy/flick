@@ -6,6 +6,20 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Library folders in Settings and menu bar commands on 2026-11-28
+
+"Add Folder…" (the picker, the library toolbar, and a dropped folder) now records the folder. Settings starts with a Library section listing each folder with its path and video count, a button to add new videos from it again, and a remove button. Removing a folder opens a confirmation and then removes the folder and every library video in it or its subfolders; files stay on disk. Adding a folder that holds listed folders replaces them; adding one inside a listed folder changes nothing. Videos outside every folder are counted in an "Other videos" row. Settings saved before this have no folder list; loading derives the folders that directly hold library videos, without nested ones, once. The "Remove Folder from Library…" picker command from earlier today was removed.
+
+Menu bar items did nothing on macOS except Quit. GPUI 0.2.2 dispatches a menu action through `App::dispatch_action`, which runs the action inside `active_window.update(...)`; GPUI takes a window out of its map while updating it, so `menus::run`'s `window.update` on the same window returned an error that was ignored. `run` now defers the command with `App::defer` and logs an error if the update still fails.
+
+Tested branch `library-folders` (`fe563dd`, based on `d0249d7`) on `mac2d2`, with a shared target directory.
+
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
+- `cargo fmt --all -- --check`: no new hunks; the pre-existing hunks remain.
+- `FLICK_AUDIO=null cargo test --locked --features runtime-shaders --all-targets`: 143 library unit tests (1 ignored), 337 desktop unit tests (17 ignored), 12 BufferButler, 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests passed. New tests: `store::tests::library_folders_merge_nested_folders_and_count_other_videos` and `store::tests::old_settings_derive_library_folders_once`.
+- `cargo build --locked --features runtime-shaders --bin flick`: passed.
+- Not done: no menu item was clicked and the Settings section was not seen in a running app; no GPUI test covers menus or this page. Not installed on Akira.
+
 ### Play Folder and Remove Folder from Library installed on Akira on 2026-11-28
 
 Built `48a7d86` on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0 via Homebrew rustup, Metal Toolchain installed, Homebrew mpv `0.42.0_1`).
