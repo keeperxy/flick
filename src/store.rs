@@ -291,7 +291,8 @@ impl Settings {
     /// so its download does not add the file back.
     pub fn forget_library(&mut self) {
         self.library_folders = Some(Vec::new());
-        self.removed_videos.retain(|marker| marker.torrent.is_some());
+        self.removed_videos
+            .retain(|marker| marker.torrent.is_some());
         self.invalidate();
     }
 

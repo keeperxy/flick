@@ -185,7 +185,9 @@ impl Thumbnails {
             return;
         }
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.queue.retain(|(path, _)| !videos.contains(path.as_path()));
+        state
+            .queue
+            .retain(|(path, _)| !videos.contains(path.as_path()));
         state
             .results
             .retain(|poster| !videos.contains(poster.video.as_path()));
