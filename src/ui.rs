@@ -334,6 +334,7 @@ enum Control {
     AddVideos,
     AddFolder,
     RemoveFolder,
+    PlayFolder,
     Share,
     PasteMagnet,
 }
@@ -1572,7 +1573,9 @@ impl Flick {
         let title = source.title();
         let local = source.local_path().map(PathBuf::from);
         self.set_source(Some(source));
-        if let Some(path) = &local {
+        if let Some(path) = &local
+            && !self.store.data.is_transient(path)
+        {
             self.library_files_restored([path]);
             self.store.data.restore_video(path);
         }
@@ -1772,6 +1775,7 @@ impl Flick {
             M::AddVideos => Control::AddVideos,
             M::AddFolder => Control::AddFolder,
             M::RemoveFolder => Control::RemoveFolder,
+            M::PlayFolder => Control::PlayFolder,
             M::PasteLink => Control::PasteMagnet,
             M::PlayPause => Control::Play,
             M::SeekBack => Control::Back,
@@ -2793,7 +2797,13 @@ impl Flick {
                 match result {
                     Ok(Ok(Some(paths))) => if let Some(path) = paths.into_iter().next() {
                         match kind {
-                            Pick::Video => this.open(path, window, cx),
+                            Pick::Video => {
+                                // Opening a played folder's video on purpose adds it.
+                                if this.store.data.is_transient(&path) {
+                                    this.store.data.restore_video(&path);
+                                }
+                                this.open(path, window, cx)
+                            }
                             Pick::Subtitles => if let Some(s) = path.to_str() { this.command(&["sub-add", s, "select"], cx); },
                             Pick::Audio => if let Some(s) = path.to_str() { this.command(&["audio-add", s, "select"], cx); },
                         }
@@ -2887,6 +2897,7 @@ impl Flick {
             Control::AddVideos => self.pick_library(false, false, window, cx),
             Control::AddFolder => self.pick_library(true, false, window, cx),
             Control::RemoveFolder => self.pick_folder_to_remove(window, cx),
+            Control::PlayFolder => self.pick_folder_to_play(window, cx),
             Control::Share => self.open_share(window, cx),
             Control::PasteMagnet => self.paste_link(cx),
             Control::Open => self.pick(Pick::Video, window, cx),
@@ -3060,6 +3071,75 @@ impl Flick {
             });
         })
         .detach();
+    }
+
+    /// Asks for a folder and plays every video in it and its subfolders
+    /// from a new queue, in reading order, without adding them to the
+    /// library.
+    fn pick_folder_to_play(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Play Folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let folder = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) => None,
+                _ => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.error = Some("The folder picker could not open.".into());
+                        cx.notify();
+                    });
+                    None
+                }
+            };
+            let Some(folder) = folder else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    flick::library::scan_folder(&folder).map(|videos| {
+                        // Skip hidden files such as macOS "._" resource forks.
+                        let mut videos: Vec<_> = videos
+                            .into_iter()
+                            .filter(|path| {
+                                !path
+                                    .file_name()
+                                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+                            })
+                            .collect();
+                        videos.sort_by(|a, b| crate::queue::natural_path_order(a, b));
+                        videos
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(videos) => this.play_folder(videos, window, cx),
+                Err(error) => {
+                    this.error = Some(format!("Could not read this folder: {error:#}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Queues `videos` in order and plays the first. Videos not already in
+    /// the library stay out of it and out of history.
+    fn play_folder(&mut self, videos: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = videos.first().cloned() else {
+            self.error = Some("This folder and its subfolders have no videos.".into());
+            cx.notify();
+            return;
+        };
+        self.store.data.set_transient(videos.iter().cloned());
+        let seed = getrandom::u64().unwrap_or(0x9e37_79b9_7f4a_7c15);
+        // Opening the first video finds it queued and keeps this queue.
+        self.queue.replace(videos, &first, seed);
+        self.open(first, window, cx);
     }
 
     /// The episodes of `path`'s show in order, one copy each, or just it.

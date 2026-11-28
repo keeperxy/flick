@@ -407,6 +407,12 @@ impl Flick {
                 Action::Control(Control::Open),
             ),
             command(
+                "play",
+                "Play Folder…",
+                None,
+                Action::Control(Control::PlayFolder),
+            ),
+            command(
                 "plus",
                 "Add Videos to Library…",
                 (self.view == View::Library).then(|| crate::shortcuts::command("o")),

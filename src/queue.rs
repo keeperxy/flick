@@ -213,6 +213,27 @@ pub fn natural_order(a: &Path, b: &Path) -> Ordering {
     key(a).cmp(&key(b)).then_with(|| a.cmp(b))
 }
 
+/// Compares whole paths folder by folder as people read them, so
+/// `Season 2/Episode 10` comes after `Season 2/Episode 9` and before
+/// `Season 10/Episode 1`.
+pub fn natural_path_order(a: &Path, b: &Path) -> Ordering {
+    let mut left = a.components();
+    let mut right = b.components();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) => {
+                let order = natural_order(Path::new(x.as_os_str()), Path::new(y.as_os_str()));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +299,28 @@ mod tests {
         queue.set_shuffle(false, 0);
         assert_eq!(queue.items(), paths(&names));
         assert_eq!(queue.current(), Some(5));
+    }
+
+    #[test]
+    fn paths_sort_folder_by_folder_as_people_read_them() {
+        let mut names = paths(&[
+            "/m/Show/Season 10/E01.mkv",
+            "/m/Show/Season 2/E10.mkv",
+            "/m/Show/Season 2/E9.mkv",
+            "/m/Show/season 1/E2.mkv",
+            "/m/Show/Season 1/E1.mkv",
+        ]);
+        names.sort_by(|a, b| natural_path_order(a, b));
+        assert_eq!(
+            names,
+            paths(&[
+                "/m/Show/Season 1/E1.mkv",
+                "/m/Show/season 1/E2.mkv",
+                "/m/Show/Season 2/E9.mkv",
+                "/m/Show/Season 2/E10.mkv",
+                "/m/Show/Season 10/E01.mkv",
+            ])
+        );
     }
 
     #[test]

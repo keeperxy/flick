@@ -58,6 +58,11 @@ pub struct Settings {
     /// Unverified files retain their safety gate after transfer ownership ends.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unverified_torrent_files: Vec<UnverifiedTorrentFile>,
+    /// Videos played from "Play Folder…" that were not in the library.
+    /// Playing them keeps them out of the library and history; an explicit
+    /// open or import takes them out of this set. Never saved.
+    #[serde(skip)]
+    transient: std::collections::HashSet<PathBuf>,
     #[serde(skip)]
     cache: index::Cache,
 }
@@ -245,8 +250,24 @@ impl Settings {
             .unwrap_or_else(|| self.opensubtitles_key.trim().to_owned())
     }
 
+    /// Videos of a played folder that are not in the library stay out of
+    /// it, replacing the previous folder's.
+    pub fn set_transient(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        let transient = paths
+            .into_iter()
+            .filter(|path| !self.index().library.contains_key(path))
+            .collect();
+        self.transient = transient;
+    }
+
+    /// Whether `path` plays without joining the library or its history.
+    pub fn is_transient(&self, path: &Path) -> bool {
+        self.transient.contains(path)
+    }
+
     pub fn add_video(&mut self, path: &Path) {
         if !path.as_os_str().is_empty()
+            && !self.transient.contains(path)
             && !self.is_removed(path)
             && !self.index().library.contains_key(path)
         {
@@ -265,7 +286,10 @@ impl Settings {
         let paths = paths
             .into_iter()
             .filter(|path| {
-                !path.as_os_str().is_empty() && !self.is_removed(path) && known.insert(path.clone())
+                !path.as_os_str().is_empty()
+                    && !self.transient.contains(path)
+                    && !self.is_removed(path)
+                    && known.insert(path.clone())
             })
             .collect::<Vec<_>>();
         if !paths.is_empty() {
@@ -276,7 +300,7 @@ impl Settings {
     }
     /// Exact paths are deduplicated without accessing or canonicalizing media files.
     pub fn remember(&mut self, path: &Path, position: f64, duration: f64) {
-        if path.as_os_str().is_empty() || self.is_removed(path) {
+        if path.as_os_str().is_empty() || self.is_removed(path) || self.is_transient(path) {
             return;
         }
         self.add_video(path);
@@ -363,7 +387,7 @@ impl Settings {
 
     /// Records the video as finished, keeping its place in history.
     pub fn mark_watched(&mut self, path: &Path) {
-        if path.as_os_str().is_empty() || self.is_removed(path) {
+        if path.as_os_str().is_empty() || self.is_removed(path) || self.is_transient(path) {
             return;
         }
         let (index, duration) = self
@@ -747,6 +771,7 @@ impl Settings {
         if path.as_os_str().is_empty() {
             return;
         }
+        self.transient.remove(path);
         let identity = self
             .removed_videos
             .iter()
@@ -769,6 +794,9 @@ impl Settings {
 
     pub fn restore_videos(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         let paths = paths.into_iter().collect::<Vec<_>>();
+        for path in &paths {
+            self.transient.remove(path);
+        }
         let selected = paths.iter().collect::<std::collections::HashSet<_>>();
         let restored = self
             .removed_videos
@@ -1895,6 +1923,39 @@ mod tests {
         // Unknown details are not written to settings.
         let json = serde_json::to_string(&video(0, 0)).unwrap();
         assert!(!json.contains("poster") && !json.contains("duration"));
+    }
+
+    #[test]
+    fn transient_videos_stay_out_of_the_library_until_opened_explicitly() {
+        let mut settings = Settings::default();
+        settings.add_video(Path::new("/lib/Known.mkv"));
+        settings.set_transient(
+            ["/lib/Known.mkv", "/folder/A.mkv", "/folder/B.mkv"]
+                .into_iter()
+                .map(PathBuf::from),
+        );
+        // Videos already in the library keep their history.
+        assert!(!settings.is_transient(Path::new("/lib/Known.mkv")));
+        let a = Path::new("/folder/A.mkv");
+        assert!(settings.is_transient(a));
+        settings.add_video(a);
+        settings.remember(a, 30.0, 100.0);
+        settings.mark_watched(a);
+        settings.add_videos([a.to_path_buf()]);
+        assert!(settings.video(a).is_none());
+        assert!(settings.recent.iter().all(|file| file.path != a));
+        assert_eq!(settings.resume_position(a), 0.0);
+        // An explicit open or import adds it and lets history follow.
+        settings.restore_video(a);
+        assert!(!settings.is_transient(a));
+        assert!(settings.video(a).is_some());
+        let b = Path::new("/folder/B.mkv");
+        settings.restore_videos([b.to_path_buf()]);
+        assert!(settings.video(b).is_some());
+        // A new folder replaces the previous one.
+        settings.set_transient([PathBuf::from("/other/C.mkv")]);
+        assert!(settings.is_transient(Path::new("/other/C.mkv")));
+        assert!(!settings.is_transient(b));
     }
 
     #[test]

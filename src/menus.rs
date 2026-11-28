@@ -30,6 +30,7 @@ commands!(
     AddVideos,
     AddFolder,
     RemoveFolder,
+    PlayFolder,
     PasteLink,
     Settings,
     PlayPause,
@@ -123,6 +124,7 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Open Video…", OpenVideo),
                 MenuItem::action("Open URL…", OpenUrl),
+                MenuItem::action("Play Folder…", PlayFolder),
                 MenuItem::separator(),
                 MenuItem::action("Add Videos to Library…", AddVideos),
                 MenuItem::action("Add Folder to Library…", AddFolder),
