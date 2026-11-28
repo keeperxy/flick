@@ -145,6 +145,7 @@ impl Default for Settings {
             torrent_history: Vec::new(),
             removed_videos: Vec::new(),
             unverified_torrent_files: Vec::new(),
+            transient: Default::default(),
             cache: index::Cache::default(),
         }
     }
