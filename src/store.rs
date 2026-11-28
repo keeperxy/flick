@@ -1923,9 +1923,11 @@ mod tests {
             .videos_in_folders(&[Path::new("/media/Other"), Path::new("/private/media/Other")]);
         assert_eq!(found, [PathBuf::from("/private/media/Other/Clip.mp4")]);
         assert!(settings.videos_in_folders(&[Path::new("")]).is_empty());
-        assert!(settings
-            .videos_in_folders(&[Path::new("/elsewhere")])
-            .is_empty());
+        assert!(
+            settings
+                .videos_in_folders(&[Path::new("/elsewhere")])
+                .is_empty()
+        );
     }
 
     #[test]
