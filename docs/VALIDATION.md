@@ -21,6 +21,35 @@ Tested the `keeperxy/flick` BufferButler bridge changes (based on upstream `0ded
 - **Not performed:**
   - No shipping Metal shader build or signed `.app` bundle was built on `mac2d2` (lacks Xcode Metal Toolchain).
   - No interactive desktop GUI playback session was run on `mac2d2` or Akira (deployment and interactive playback on Akira deferred per user instruction).
+### Search menu, delete dialog, and Downloads rows on 2026-11-28
+
+Tested branch `t3/fix-delete-search-download-ux`, rebased onto `2e266b2` after the IINA parity work merged. It fixes four reported problems:
+
+- "Remove and Delete Files…" now opens a centered dialog (deferred above menus) instead of expanding inside the row.
+- Downloads rows keep Play and Pause, and move Export, Remove, and Delete into a More menu.
+- Search results open in a menu under the field, so Home is never filtered or replaced.
+- The search field ignores an empty platform insert or mark that names no range while nothing is being composed. This is the suspected cause of double- and triple-click clearing the field.
+
+Three council reviewers (Claude Opus 5.5, Gemini 4 Neon, Grok 4.7) reviewed it read-only for three rounds. They scored 6, 6, 6, then 8, 8, 7, then 9, 9, 9, and the third round found nothing that must be fixed. Two small items from the third round were applied after it and were not re-reviewed: a failed remote open from the search menu off Home now always reaches the page banner, and a More menu whose row has gone no longer takes an Escape. Same Mac mini as the entries below. Its screen was locked, so the app could not be driven. The checks below ran on the rebased tree unless noted.
+
+- `cargo fmt --all -- --check`, `cargo clippy --locked --no-default-features --all-targets -- -D warnings`, `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings`: passed.
+- `cargo test --locked --no-default-features --all-targets` and `cargo test --locked --features runtime-shaders --all-targets`: 141 library unit tests (1 ignored), 329 desktop unit tests (17 ignored), 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests, all passed. The desktop run is the `runtime-shaders` typecheck and unit-test configuration, not a shipping build. New tests cover the empty-edit guard and the search menu's arrow keys.
+- Desktop build: `cargo build --features runtime-shaders --bin flick` launched with a temporary `FLICK_SETTINGS_PATH` and `FLICK_DATA_DIR`. The first screen rendered, with no panic in the log.
+- Rendered states, before the rebase (on `12b5cb7`): a temporary, uncommitted hook in `ui.rs` set state from a command file and forced a frame while the screen was locked. The final tree was then restored and rebuilt. The library held six generated clips, and one was shared with `FLICK_LOCAL_TRANSFERS=1`, so it used only localhost with no trackers or DHT. Screenshots show these states rendering as intended:
+  - the search menu on Home, with Home unfiltered;
+  - the search menu on All Videos, with only the Online section;
+  - a magnet link's Download row;
+  - a Downloads row with Play, Pause, and More;
+  - the More menu;
+  - the Delete Files dialog;
+  - the Move to Trash dialog.
+
+  The hook set this state directly, so the screenshots do not cover input handling. Without libmpv, the libmpv error banner was dismissed and the posters are placeholders.
+- Not done:
+  - Nothing was clicked or typed in the app. The double-click fix, Escape in the search field, and the arrow keys in the menus have not been used interactively.
+  - To confirm the double-click cause on a Mac, run with `RUST_LOG=flick=debug`, then double- and triple-click a word in the search field. The `Text input: platform insert` and `platform mark` lines show what macOS sent. That log includes the typed search text.
+  - No playback. Windows and Linux are unverified.
+
 ### IINA parity review fixes on 2026-11-28
 
 A code review of the merged IINA parity work (`0ded892`) found ten problems, fixed on `t3/iina-parity-review-fixes`. Same machine and the same temporary IINA 1.5.1 libmpv as the entry below.
@@ -45,6 +74,42 @@ Tested the `t3/iina-feature-parity` branch, based on `12b5cb7`: plan items 38–
 - The running app: a debug `runtime-shaders` build in a temporary ad hoc `.app` bundle, with temporary settings and data folders and null audio, opened `clip.mp4` from the command line. While it played, `pmset -g assertions` listed `PreventUserIdleDisplaySleep named: "Flick is playing a video"` for Flick's process, and the assertion was gone after the last video ended. With Float on top while playing set, the window sat at window level 3. libmpv's log showed `clip.srt` loaded as an external subtitle on its own. When the clip ended, the queue opened `rotated.mp4`, the next video in the folder, which played without the abort, with libmpv's log showing Flick's `transpose` turning 1280×720 into 720×1280. `flick.log`, `flick.previous.log`, and `mpv.log` were written under `FLICK_DATA_DIR/logs`.
 - Cross-target lint of `src/awake.rs`, `src/now_playing.rs`, and `src/window_ext.rs` in harness crates with a stand-in for GPUI's `Window`: `cargo +1.99.0 clippy --offline --target <target> --tests -- -D warnings` passed for `x86_64-pc-windows-msvc` (with `windows` 0.61.3 and the `Media` and `Win32_System_WinRT` features) and `x86_64-unknown-linux-gnu` (with `zbus` 5.19). The Windows media controls, topmost window, and execution state, and the Linux MPRIS service and screensaver inhibitor, compile; none of them ran.
 - Not done: the app's window could not be driven or seen past its first screen. GPUI does not repaint a window of an app that was never activated, macOS kept another app frontmost, and synthetic clicks from a new helper were not delivered. So the new panels, buttons, menus, and settings rows, scrolling, the command center rows, and the controls layouts were not seen on screen; media keys were not pressed; and streaming a web link, Spatial Audio, and output switching were not tried. GitHub Actions is still locked on the account, so Windows and Linux were not built.
+
+### Loopback speed measurements on 2026-11-26
+
+Tested commit `12b5cb7` on the Mac mini: Apple M6, 12 cores, 24 GB, macOS 27.2, Command Line Tools only, no libmpv, FFmpeg 7.0 in `~/.local/bin` with `h264_videotoolbox`. Everything ran on 127.0.0.1, so these numbers measure Flick's server and torrent engine, not a network. Other work was running on the machine (one-minute load about 1.3 before and 6.5 after). No video was played, and no desktop app was built or launched.
+
+Builds: `cargo build --locked --release --no-default-features --bin flick-serve` passed (49 s), then `--bin flick-transfer` passed (10 s). These are the backend binaries, not the desktop app.
+
+Fixtures, generated locally and deleted afterwards: 90-second `testsrc2` clips with a 440 Hz AAC tone, H.264 by `h264_videotoolbox`, `+faststart`. The 1920×1080 clip is 12 Mbit/s (136,740,956 bytes) and the 3840×2160 clip is 45 Mbit/s (508,794,207 bytes).
+
+Server: `flick-serve --folder <fixtures> --bind 127.0.0.1:47199 --state-dir <temp> --ffmpeg ~/.local/bin/ffmpeg --no-wake-info`, separate from the launchd agent on the Tailscale address, which kept running. The server log had no warnings or errors.
+
+| Measurement, `curl` with the token | Result |
+| --- | --- |
+| `GET /v1/library`, 20 requests | 0.40–0.54 ms for 18; 0.81 and 2.13 ms for the other two |
+| 4K original, first 1 MiB by range, 20 requests | all 206; time to first byte 0.29–0.48 ms, total 0.54–1.40 ms; one outlier at 52 ms |
+| 4K original, last 1 MiB by range, 20 requests | all 206; total 0.56–0.73 ms |
+| 4K original, whole 509 MB file, 3 requests | 0.17, 0.27, 0.18 s (1.9–3.0 GB/s) |
+
+HLS cold start: before every run a fresh server was started with an empty transcode folder. Each run requested the playlist, `init.mp4`, and `0.m4s` in turn, then `15.m4s` (60 s in, which restarts FFmpeg there). Three runs per video and tier:
+
+| Source | Tier | Playlist + init + segment 0 | Seek to segment 15 |
+| --- | --- | --- | --- |
+| 1080p | 1080p High | 0.73 s each run | 0.71 s |
+| 1080p | 1080p | 0.64–0.74 s | 0.70–0.71 s |
+| 1080p | 720p | 0.44–0.55 s | 0.40–0.41 s |
+| 1080p | 480p | 0.34–0.47 s | 0.31–0.40 s |
+| 4K | 1080p High | 0.74–0.85 s | 0.71–0.75 s |
+| 4K | 1080p | 0.74–0.77 s | 0.70–0.81 s |
+| 4K | 720p | 0.74–0.75 s | 0.61–0.71 s |
+| 4K | 480p | 0.53–0.67 s | 0.50–0.61 s |
+
+Almost all of each cold start is waiting on `init.mp4`, which arrives with FFmpeg's first output (0.30–0.80 s). The playlist answered in under 0.5 ms in 22 of 24 runs, and in 9 and 25 ms in the other two. Segment 0 was then already finished, and served in 0.5–7.5 ms. The times fall in steps of about 0.1 s, which matches how often a run checks its folder for finished segments.
+
+Torrent transfer: `flick-transfer --listen 127.0.0.1:47231 share` seeded the 4K clip, without `--public`, so no trackers, DHT, or UPnP. Three fresh sessions ran `flick-transfer download <torrent> --peer 127.0.0.1:47231`, each with new state and download folders. From process start to all pieces verified: 2.25, 2.16, and 1.84 s for 508,794,207 bytes (226, 236, and 277 MB/s). Each downloaded file was byte-identical to the source by `cmp`.
+
+Not measured: anything over Tailscale or Wi-Fi (the 2026-11-10 MacBook entry below has those), first frame in the desktop app, CPU or memory while playing, and public swarms.
 
 ### Remote library polish: review fixes and final checks on 2026-11-11
 
