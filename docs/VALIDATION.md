@@ -6,6 +6,23 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Remove Everything from Library on 2026-11-28
+
+A very large library made Flick slow on Akira. Settings → Library now has "Remove All…" (also "Remove Everything from Library…" in the command palette). After a confirmation it removes every library video and folder; files stay on disk. `Settings::forget_library` then drops removal markers without a torrent identity, so the settings file shrinks with the library, and keeps torrent markers so a download does not add its file back. Batch removal now filters the thumbnail queue and the poster queue once (`Thumbnails::cancel_many`) instead of once per video, which was quadratic in the number of removed videos.
+
+Tested branch `remove-all-from-library` (`e65fae8`, based on `352458e`) on `mac2d2`, with a shared target directory:
+
+- `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings`: passed.
+- `cargo fmt --all -- --check`: no new hunks; the pre-existing hunks remain.
+- `FLICK_AUDIO=null cargo test --locked --features runtime-shaders --all-targets`: 143 library unit tests (1 ignored), 338 desktop unit tests (17 ignored), 12 BufferButler, 18 HLS, 7 pairing, 23 server, 7 transfer-route, and 9 transfer tests passed. New test: `store::tests::forget_library_keeps_only_torrent_markers`.
+- `cargo build --locked --features runtime-shaders --bin flick`: passed.
+
+Installed on Akira from `e65fae8`, as described in `AGENTS.md`:
+
+- `cargo build --locked --release` over SSH and `scripts/package-macos.sh --no-dmg --force --skip-build` in the GUI Terminal: signed with the Apple Development identity, no password. `--verify`: passed.
+- The old bundle went to the Trash as `Flick-before-remove-all-20261128-215222.app`; Flick was not running. `codesign --verify --deep --strict` passed. `--smoke-test` on a generated clip: passed, 6 frames, first frame 13 ms, `videotoolbox-copy`. `e65fae8` is recorded in `akira-app-builds.json`.
+- Not done: "Remove All…" was not used in the running app, and how long removal takes for Akira's library was not measured.
+
 ### Library folders and menu bar fix installed on Akira on 2026-11-28
 
 Built `0078176` on Akira (same toolchain as the entry below).
