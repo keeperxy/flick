@@ -6,6 +6,16 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Play Folder and Remove Folder from Library installed on Akira on 2026-11-28
+
+Built `48a7d86` on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0 via Homebrew rustup, Metal Toolchain installed, Homebrew mpv `0.42.0_1`).
+
+- `scripts/package-macos.sh --no-dmg --force` with `FLICK_CODESIGN_IDENTITY` set to the Apple Development identity: the release build passed. The first signing attempt over SSH failed with `errSecInternalComponent` because the login keychain was locked. After unlocking it in the same SSH session, `--skip-build` packaged and signed the bundle with the hardened runtime: 50 dylibs, `LSMinimumSystemVersion` 27.2, not notarized.
+- `scripts/package-macos.sh --verify target/macos/Flick.app`: bundle checks passed.
+- Installed to `/Applications/Flick.app`; the previous bundle was moved to the Trash as `Flick-before-play-folder-20261128-212425.app`. `codesign --verify --deep --strict` passed on the installed app.
+- `FLICK_AUDIO=null /Applications/Flick.app/Contents/MacOS/flick --smoke-test` on a clip from `scripts/make-test-video.sh`: passed, 6 frames, first frame 13 ms (software presentation), `videotoolbox-copy` decoding, seek to 6.03 s.
+- Not done: the app window was not opened, and neither Play Folder nor Remove Folder from Library was used interactively.
+
 ### Play Folder on 2026-11-28
 
 The File menu and the command palette now offer "Play Folder…". It reads every video in a folder and its subfolders, skips hidden files such as macOS `._` resource forks, sorts the paths folder by folder in reading order (`Season 2/E9` before `Season 2/E10` before `Season 10/E1`), queues them, and plays the first, so Next, Previous, and the up-next prompt step through the folder. Videos that were not already in the library stay out of it and out of history and saved positions: the store keeps them in an unsaved transient set that `add_video`, `add_videos`, `remember`, and `mark_watched` respect. Opening such a video with "Open Video…" or importing it adds it normally, and the next played folder replaces the set.
