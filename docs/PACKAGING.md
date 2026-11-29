@@ -2,7 +2,7 @@
 
 `scripts/package-macos.sh` builds `Flick.app` with libmpv and every non-system library it needs inside the bundle. It then signs the app with the hardened runtime, can notarize and staple it, and wraps it in a compressed DMG. The result should run on a Mac without `brew install mpv`.
 
-**Status: unverified on macOS.** The script, entitlements, and CI job were written on Linux. There they passed only syntax checks, ShellCheck, a dry run, and a run against stand-ins for the macOS tools (see [validation](VALIDATION.md#macos-packaging-script-on-2026-10-24)). A real bundle, its signatures, notarization, the DMG, and playback from the bundle are unproven until the `macos-package` CI job or a Mac runs them. Backlog item 25 stays open until then.
+**Status: the ad-hoc path works on macOS; Developer ID signing and notarization are untested.** The script, entitlements, and CI job were written on Linux (see [validation](VALIDATION.md#macos-packaging-script-on-2026-10-24)). Since 2026-11-29 the `macos-package` job has built, verified, and smoke-tested an ad-hoc app and DMG on `macos-latest`, with Homebrew's libraries hidden, and `release.yml` did the same for the published 0.1.0. No Developer ID was available, so signing with one, notarization, and stapling have never run.
 
 ## Requirements
 
@@ -134,9 +134,36 @@ Declared licenses are not verified against each library's build configuration. A
 5. **Codec patents.** The bundled FFmpeg includes H.264 and HEVC encoders and decoders. Patent licensing for distribution in some countries is a separate question from copyright licensing.
 6. **LGPL relinking.** LGPL lets users replace the library. A user who swaps a dylib in a signed bundle breaks its signature and library validation. Whether that matters for the LGPL parts has not been assessed.
 
+## Distributing without a Developer ID
+
+Flick's releases are signed ad hoc, because notarization needs a paid Apple Developer Program membership ($99 a year), and that needs an Apple Account. A free Apple Account isn't enough: Xcode's free Personal Team certificate signs apps only for the signer's own devices, and it can't be notarized. Apple's fee waivers cover nonprofits, accredited schools, and government bodies, not individuals.
+
+An unsigned binary doesn't run at all on Apple silicon, but an ad-hoc signature is enough. What blocks Flick is Gatekeeper's first-launch check, which applies to apps carrying the `com.apple.quarantine` attribute. Browsers, Mail, and AirDrop add that attribute to downloads; `curl`, `git`, and builds from source don't. So a user who downloads the DMG in a browser sees "Apple could not verify 'Flick' is free of malware". Since macOS 15 Sequoia, Control-click → Open no longer gets past it. The ways in:
+
+| Route | What the user does | Notes |
+| --- | --- | --- |
+| **Open Anyway** | Open Flick once and click Done. Then go to **System Settings → Privacy & Security**, click **Open Anyway** beside the Flick message, and confirm with an administrator password. | Once per install and per update. This is the route Apple documents. |
+| **Installer script** | `curl -fsSL https://flick.mohtasham.dev/install.sh \| bash`. The address redirects to [`scripts/install-macos.sh`](../scripts/install-macos.sh) on `main`, also reachable directly at `https://raw.githubusercontent.com/MohtashamMurshid/flick/main/scripts/install-macos.sh`. | The script downloads with `curl`, checks the DMG against the release's `.sha256`, verifies the signature, and copies `Flick.app` to `/Applications`, or to `~/Applications` when `/Applications` isn't writable. The previous copy goes to the Trash. No quarantine attribute is set, so no prompt appears. Users trust the script and GitHub instead of Apple. |
+| **Remove the attribute** | `xattr -dr com.apple.quarantine /Applications/Flick.app` | Same effect as Open Anyway, for people comfortable in Terminal. |
+| **Build from source** | [Getting started](../README.md#getting-started), then `scripts/package-macos.sh` | Needs full Xcode for the Metal shaders. |
+
+Not recommended:
+
+- **A Homebrew cask.** Homebrew quarantines cask downloads. It deprecated `--no-quarantine` in Homebrew 5.0 and has since removed it. Since 2026-09-01, the official `homebrew/cask` repository has disabled casks that fail Gatekeeper. A personal tap could strip the attribute in a `postflight` block. Homebrew's maintainers have called that worse for security, and it would hide the trade-off that the table above states openly.
+- **Turning Gatekeeper off** (`spctl --master-disable`) affects every app on the Mac, and recent macOS versions limit it anyway.
+
+Ad-hoc signatures have two more effects:
+
+- **Permission prompts can repeat after updates.** An ad-hoc signature has no stable identity, so macOS probably records Flick's folder and local network permissions against that exact build. Each update may ask again. This is expected but not yet observed.
+- **Library validation is off** (see [signing](#signing-and-entitlements)), which ad-hoc bundles need to load their own libmpv.
+
+With a Developer ID later, set the `MACOS_*` secrets below. CI and the release workflow then sign and notarize with no other change, and the first-launch steps and the installer's reason to exist go away.
+
 ## Continuous integration
 
-The `macos-package` job in `.github/workflows/ci.yml` runs on `macos-latest`:
+`.github/workflows/release.yml` packages each release the same way, from the merged release pull request, and attaches the DMG to the GitHub release. [Releasing](RELEASING.md) describes it.
+
+The `macos-package` job in `.github/workflows/package-macos.yml` runs on `macos-latest`. It takes about 11 minutes, most of it the release build, so it runs only for pull requests and merges that change the packaging (`scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `src/playback.rs`, `src/smoke.rs`, or the workflow), and when started by hand from the Actions tab:
 
 1. Installs mpv, FFmpeg, and ShellCheck with Homebrew. It lints the scripts, checks them with macOS's `/bin/bash` 3.2, and runs a dry run.
 2. Packages ad hoc with `/bin/bash`. It runs `--verify`, `codesign --verify --deep --strict`, and an `otool -L` check for Homebrew paths, then prints the entitlements, Info.plist, Frameworks, and license manifest.
@@ -152,7 +179,7 @@ The `macos-package` job in `.github/workflows/ci.yml` runs on `macos-latest`:
 | `MACOS_CODESIGN_IDENTITY` | For example `Developer ID Application: Your Name (TEAMID1234)`. |
 | `MACOS_NOTARY_APPLE_ID`, `MACOS_NOTARY_TEAM_ID`, `MACOS_NOTARY_PASSWORD` | Apple ID, team, and app-specific password for notarization. |
 
-Without secrets, including on pull requests from forks, only the ad-hoc path runs. The job adds a release build and a full Homebrew mpv installation to each push, which uses a considerable share of macOS runner minutes.
+Without secrets, including on pull requests from forks, only the ad-hoc path runs.
 
 ## Checking the script without a Mac
 
@@ -171,3 +198,4 @@ bash packaging/macos/test-package-script.sh
 - `packaging/macos/Flick.entitlements`, `packaging/macos/Flick-adhoc.entitlements`: hardened-runtime entitlements, explained above.
 - `packaging/macos/Flick-icon.svg`: the app icon, a firefly whose body is a play button, drawn for Flick. `Flick-icon-1024.png` is rendered from it with `rsvg-convert -w 1024 -h 1024` (librsvg 2.62.1). Re-render after editing the SVG.
 - `packaging/macos/test-package-script.sh`: the stand-in test described above.
+- `scripts/install-macos.sh`: installs the latest release DMG without the quarantine prompt, described in [Distributing without a Developer ID](#distributing-without-a-developer-id).
