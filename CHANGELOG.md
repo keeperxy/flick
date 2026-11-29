@@ -2,6 +2,14 @@
 
 Every release of Flick, newest first. Each section is written from the changesets merged since the release before it; [Releasing](docs/RELEASING.md) explains how.
 
+## 0.1.1 (2026-11-29)
+
+### Features
+
+#### The macOS style follows macOS 27's Liquid Glass
+
+The sidebar now runs edge to edge beside a uniform toolbar, whose buttons and search field sit on glass capsules. Buttons, switches, sliders, segmented controls, grouped lists, and menus take macOS 27's sizes and shapes. The floating player controls are glass. Video posters now have rounded corners in every style.
+
 ## 0.1.0 (2026-11-29)
 
 ### Features
