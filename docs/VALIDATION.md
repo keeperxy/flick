@@ -6,6 +6,881 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Fork merge of upstream `774560c17fb7` on 2026-11-29
+
+Verified the merge into `7aa986e11f98` on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0, Xcode Metal Toolchain).
+
+- `PATH=/opt/homebrew/opt/rustup/bin:$PATH FLICK_AUDIO=null cargo test --locked --all-targets` passed across 15 workspace targets with 644 passed, 0 failed, and 21 ignored. This includes 424 desktop unit tests, the libmpv confirmation of a credits seek to EOF, 12 BufferButler loopback tests, 7 remote transfer route tests, and 9 local transfer integration tests. Torrent transfer tests use generated files and explicit loopback peers.
+- `PATH=/opt/homebrew/opt/rustup/bin:$PATH cargo build --locked` passed from the workspace root, including the native arm64 desktop binary with the default Metal shaders.
+- The standalone mock actor harness was checked with `cargo test --locked --offline --manifest-path apps/desktop/tests/playback_actor_backend/Cargo.toml --bin flick-actor-mock-checks`. It failed to compile in the merge and in a clean snapshot of `774560c17fb7`, with the same 19 errors, including `unresolved import crate::video_adjust` and `no method named media_rows`.
+- `git diff --cached --check` passed. Interactive desktop playback remains unverified.
+
+### Player motion and states on 2026-11-29
+
+Batch 1 of the motion and state work, the player, on `motion.rs`:
+- **Controls:** the fade is a `motion::Fade` that reverses from its current value: in over `HUD_IN`, out over `HUD_OUT`. The controls slide `SLIDE` px through `Shift`, paint-only. Once fully hidden they aren't drawn, so nothing invisible is hit tested. Subtitles stay lifted until the fade-out ends.
+- **Opening:** `player_ui::OpenState` (idle, opening, shown, failed with a reason) replaces reading the dismissible error banner.
+  - "Opening *title*…" with the spinner and Back appears only after `LOADING_DELAY`, through `Delayed`, started at load and checked by a timer.
+  - The first frame replaces it at once.
+  - A libmpv error before the first frame fails the open in place, with Try Again and Back, whatever the banner does. Failures before libmpv accepts a load (a missing file, a refused load) still go to the banner, since they never became the player's video.
+- **Buffering:** `Delayed::update_with(BUFFERING_SHOW, BUFFERING_HIDE)`, updated in the tick so a change in buffering alone redraws. The pill has the spinner and fades in over `NOTICE_IN` and out over `NOTICE_OUT`.
+  - `Delayed::update_with` now hides only after the work has been over for `hide_after`. Before, it timed from when the indicator appeared, so one blink of data during a long stall dropped the pill.
+- **Picture in picture:** the hover controls and dimmer follow a `Fade` (`PANEL_IN`/`PANEL_OUT`). The window shows its own buffering pill, the main window doesn't add one over its placeholder, and opening it no longer shows a status that repeats the placeholder.
+- **Timeline preview:** it reserves the 192×108 frame box before the first preview decodes, and is clamped 8 px inside the player's edges. It fades in over `PREVIEW_IN` (110 ms) and out over `PREVIEW_OUT` (90 ms), from its last position. In the Mac, Cloudflare, and Vercel controls the knob also shows on hover, through a group-hover style.
+- **Spinner icon:** `chrome_ui::spinner` turned `rotate-cw`, which in the default icon set is a "skip 10 seconds" glyph with "10" drawn inside. It now turns a new `loader` icon, one 270° arc drawn for this change, in the default, Phosphor, and Lucide sets (PostHog falls back to the default).
+
+Tested on branch `t3/player-motion-state-polish`, on top of `t3/motion-foundation` (`d36c8dc`), on the Mac mini. Then rebased onto `main` at `46548cf`, which adds only #32's README, screenshot, and validation entry, so the tested code is unchanged.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 351 desktop unit tests (17 ignored), 6 more than the foundation's 345
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New unit tests:
+  - `OpenState`:
+    - a failed open stays failed, through a later error, until the next open
+    - errors after the first frame, or with nothing opening, go to the banner
+    - a frame after a failure wins and hands the reason to the banner
+  - The preview's left edge centers on the pointer, clamps 8 px from each window edge, and centers in a window narrower than the card.
+  - `Delayed` buffering: blinking `paused-for-cache` never shows the pill, a 300 ms stall does, and a blink of data mid-stall doesn't drop it. It goes 250 ms after data flows again.
+  - `Fade::visible`: true while heading up or fading out, false once settled at 0, and immediate under reduce motion.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** throwaway profiles, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1000×620 windows, dark scheme, screen locked, with the temporary screenshot driver (removed before committing).
+- **Driver stand-ins:**
+  - `open` called `Flick::open`, `stream` `open_stream`, `back` `handle(Control::Library)`, `retry` `retry_open` (Try Again's handler), `dismiss` `handle(Control::DismissError)`, and `pip` `handle(Control::Pip)`.
+  - Pointer movement and timeline hover were real `mouseMoved:` NSEvents sent to GPUI's view, so the real handlers ran: the root's mouse move, the timeline's mouse move and hover, the knob's group hover, and picture in picture's hover.
+  - The HUD durations were multiplied by 5 for the hide and reversal captures only.
+- **Fixtures:**
+  - `~/Movies/flick-test/Flick Test 1080p.mp4`
+  - 400 KB of random bytes named `Broken Clip.mp4`
+  - a loopback Ruby server serving that clip either after a 3 s delay, or with its first 6 MB fast and then 350 KB/s
+- **macOS style, full motion:**
+  - **Fast local open:** at 100 ms black with the title bar, at 200 ms the controls, at 500 ms the picture. No "Opening" was seen.
+  - **Slow open (3 s server delay):** nothing at 150 ms, "Opening 127.0.0.1 video…" with the spinner and Back fading in at 400–500 ms, steady at 800–1000 ms, and the picture at once at 3.9 s.
+  - **Controls hiding:** captured partly faded and slid down, with the subtitle still lifted; the subtitle dropped after the fade ended.
+  - **Reversal:** moving the pointer mid-hide left the controls at the same partial opacity on the next capture, rising to full over the next captures, with no blink to transparent. Seen twice.
+  - **Failed open (`Broken Clip.mp4`):** "Unable to open Broken Clip.mp4", "Playback failed: unrecognized file format", Try Again and Back. It was unchanged after `dismiss`.
+  - **Try Again:** ran a second real open (two "Opening video" log lines), showed nothing at 50 ms, and failed again in place by 400 ms.
+  - **Throttled stream:** played about 4 s, then the pill faded in with the spinner. It then followed mpv's real stall-and-resume cycles, each about 1 s.
+  - **Timeline preview:**
+    - Before the first decode, the card had its full size with an empty frame box and the time.
+    - After decoding, it centered on the pointer.
+    - It was gone 300 ms after the pointer left.
+    - The Mac knob showed while hovering and hid after leaving.
+  - **Picture in picture:**
+    - The main window showed only its placeholder, with no status pill.
+    - The window's chrome was nearly full 50 ms after the pointer entered, mid-fade 40 ms after it left, and gone by 400 ms.
+    - On the throttled stream the pill appeared in the picture-in-picture window, and the main window showed no pill.
+- **Windows style, full motion:** the preview at fraction 0 and 1 stopped 8 px from the window's edges on the full-width bar. Opening and failed states captured.
+- **Vercel style, reduced motion:**
+  - The knob, hidden until a press in this style, showed on hover, and the preview box was reserved.
+  - The controls went from shown to gone between two captures 150 ms apart, with the subtitle dropping at the same time.
+  - The opening and buffering spinners were static at the same angle across captures.
+  - Opening appeared without a fade.
+  - Failed showed "Try again" and Back.
+- **Timing:** in this debug build, the first frame of a local open took 249–332 ms. Reopening the clip at its saved position took 660–855 ms.
+  - A local open just past 250 ms can show "Opening…" for a few tens of milliseconds before the picture replaces it. Not captured.
+  - Reopening took long enough to show it, but the first capture of those reopens ran before the fix that starts the delay at load, so it showed nothing. Not re-captured after the fix.
+
+**Not done**
+- No real clicks or key presses: the buttons' handlers were called by the driver. Motion was seen only as stills, not felt.
+- No capture of the shown-without-picture state (a file with no video track), a long title or long failure reason, the GNOME, Cloudflare, Linear, or PostHog controls, the light scheme, or the light/dark contrast of the new spinner icon.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
+#### Council round 1 fixes
+
+Everything above is evidence for `0ede2bd`. The council (GPT Sol 5/10, Gemini 6/10, Claude Opus 7/10, all Block) found state and input bugs, fixed in the commit after it:
+- **Only fatal errors fail an open.** A new `PlayerEvent::Failed` carries libmpv ending the file with an error, a load libmpv refused, and the playback actor stopping. Refused commands, the event queue overflowing, and a frame that failed to draw go to the banner, and the open keeps waiting.
+- **Shown needs a picture.** Each rendered frame says whether libmpv had decoded a picture for that load (`MPV_RENDER_UPDATE_FRAME`, sticky per load). Fills before it, such as a resize's, are skipped, so "Opening…" stays. A file with no video track settles a wait, or a failure, as audio-only.
+- **Try Again** moves to Opening at once with a fresh delay, says "Retrying *title*…", and ignores further presses. If the retry is refused before libmpv takes it, the card shows why, not only the banner.
+- **The opening card** waits `OPEN_DELAY` (300 ms) and keys its entrance on the wait, not on `open_generation`. Opens from the keyboard (episode shortcuts, media keys, menu items, palette Enter, Enter on a card) appear without an entrance. Focus on its buttons goes back to the player in the frame it disappears.
+- **Back with picture in picture** keeps the open, its delay, and buffering. The main window no longer ticks the pill picture in picture draws.
+- **Fading controls are inert.** A cover blocks their clicks, hover, and tooltips, lets scrolling through, and turns a move or press into "show them". Picture in picture's fading controls drop their handlers.
+- **Controls fade only** (no slide). `HUD_OUT` is 100 ms, under `HUD_IN`'s 120 ms, and a key press shows hidden controls at once.
+- **Timeline hover** (`player_ui::TimelineHover`) is dropped when the controls hide, while they aren't drawn, and when the timeline moves under it.
+- **Deleting the playing file** resets the open, buffering, and hover state.
+
+Tested on `fix-33` (branched from `0ede2bd`, with `main` at `46548cf`, unchanged), on the Mac mini.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 359 desktop unit tests (17 ignored), 8 more than `0ede2bd`
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New or rewritten unit tests:
+  - `OpenState`:
+    - non-fatal errors leave the open waiting, and only a fatal one fails it
+    - audio-only settles a wait and a failed open
+    - a retry moves to Opening at once, ignores more presses, carries its wait onto the load it was waiting for, and shows a refusal
+    - Back with picture in picture keeps Shown
+  - `TimelineHover`:
+    - a stale hover is cleared on hide
+    - a timeline that moves drops its hover
+  - `OPEN_DELAY` is 300 ms: a 280 ms open shows nothing, and a slow one shows the card at 300 ms
+  - `HUD_OUT < HUD_IN ≤ 120 ms`
+- The ignored real-libmpv tests (`playback::tests::real_*`, 12) passed with IINA's libmpv, including the missing-file and unknown-stream tests, which now expect `Failed`. The shadow and rotation tests needed `clip.en.srt` beside the clip and a rotated copy in `FLICK_ROTATED_VIDEO`.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** a throwaway profile, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1100×740 window, macOS style, dark, full motion, screen locked, with the temporary screenshot driver (removed before committing).
+- **Driver stand-ins:**
+  - `stream` called `open_stream`, `open` called `Flick::open`, `retry` called `retry_open` (Try Again's handler), `back` called `handle(Control::Library)`, and `pip` called `handle(Control::Pip)`.
+  - Pointer moves and presses were real `mouseMoved:`, `mouseDown:`, and `mouseUp:` NSEvents sent to GPUI's view, so the cover's and the buttons' own handlers ran.
+- **Fixtures:**
+  - a faststart copy of `Flick Test 1080p.mp4`
+  - 200 KB of random bytes named `broken2.mp4`
+  - a loopback Ruby server switched between answering 500, never answering, and sending the first 3 MB then 4 KB/s
+- **Retry card:**
+  - The stream answering 500 failed through the fatal path, showing "Unable to open 127.0.0.1 video", "Playback failed: loading failed", Try Again, and Back.
+  - With the server then not answering, `retry` ran twice in one batch.
+  - At 150 ms the failed card was gone and nothing else showed.
+  - At 1.05 s the card read "Retrying 127.0.0.1 video…" with the spinner and Back.
+  - The driver's state log showed one wait (attempt 2), so the second press was ignored, and the load libmpv accepted carried that wait on.
+- **Refused retry:**
+  - `broken2.mp4` failed with "Playback failed: unrecognized file format".
+  - The file was then deleted and `retry` sent.
+  - At 350 ms the card read "This file could not be opened: …" with Try Again and Back, and the banner said the same.
+  - About a second later the library's file watcher saw the file replaced and released playback, so the state went to Idle on Home, which is the delete path.
+- **Fading controls take no clicks:** the HUD durations were multiplied by 20 for this capture only.
+  - Playing the local clip, a pointer move onto the pause button showed its hover disc.
+  - Mid-fade, at about 0.3 opacity, the button under the still pointer had no hover disc, and the state log showed `leaving=true`.
+  - A press on the pause button at 0.18 opacity brought the controls back (`controls_shown=true`, target 1), and `paused` stayed false.
+  - The next capture showed the pause icon, the time still running (0:12, then 0:13), and the hover disc back.
+- **Picture-in-picture buffering after Back:**
+  - On the throttled stream, `pip` then `back` left the state at `open=Shown pip=true`.
+  - The 480×270 picture-in-picture window showed "Buffering…" with the spinner, and the main window showed Home.
+
+**Reasoned from code only**
+- Focus moving back to the player when the open card goes (no key events were synthesized).
+- The keyboard-started card appearing without an entrance.
+- The main window not ticking the pill while picture in picture draws it: the driver notifies the root every 100 ms, so render counts can't show it.
+- A resize before the first picture keeping "Opening…" up: no capture combined a slow first picture with a resize.
+- Picture in picture's fading controls without handlers, and the timeline hover being dropped (unit tests only).
+- Treating a load libmpv refuses (`Work::Load` failing in the actor, such as a torrent stream when the stream protocol is unavailable) as fatal, alongside the two sources the council named. Without it that open would wait forever.
+
+**Not done**
+- No real clicks or key presses. Motion was seen only as stills, at 20× for the fade.
+- No reduce-motion, light-scheme, or non-macOS-style captures this round.
+- `apps/desktop/tests/playback_actor_backend` (a manual harness crate outside the workspace) got its `PlayerEvent` matches updated but wasn't run. It already fails to build at `0ede2bd`, with 7 errors (`crate::logs`, `AudioDevice`, `media_rows`, and others) unrelated to this change.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
+#### Council round 2 fixes
+
+Everything above is evidence for `86e2423`. The council's round 2 (GPT Sol 6/10, Claude Opus 7/10, Gemini 7/10, all Block) found these, fixed in the commits after it:
+- **A first picture is detected without libmpv's update flag.** A headless probe with IINA's libmpv confirmed Sol's finding. A frame handed over while nothing is drawn (the render target is zero until the player sizes the video) becomes libmpv's current frame at its 200 ms flip timeout, and later renders of it carry no update flag. A paused file then never sends another. Each load now has two signals:
+  - **Decoded:** a fresh observation of `video-params/pixelformat`, armed at the file's `START_FILE` and dropped at the next load. libmpv reports it only once this file's decoder has produced a frame. `video-params/w` won't do: libmpv answers it from the container before anything decodes.
+  - **Handed over:** whether libmpv has handed this load a decoded frame, read from `MPV_RENDER_PARAM_NEXT_FRAME_INFO` (present and not `REDRAW`). The render thread looks on every update callback, even with nothing to draw into.
+
+  A render counts as the picture once the file has decoded one and libmpv has either handed this load a frame or has one waiting. The probe showed the last file's frame being redrawn (`PRESENT|REDRAW`) while the next file starts, so a redraw alone doesn't count. As a fallback, 500 ms after decoding (two flip timeouts) the current frame counts, with a render scheduled for that moment and retried at that pace if rendering fails.
+- **Audio-only reads the selected tracks:** sound selected and no selected video track. libmpv leaves a video track listed but unselected when its decoder is unavailable.
+- **An end before any picture fails the open.** `PlayerEvent::EndFile` carries libmpv's reason (`EndReason`). End of file, stop, quit, or redirect (a playlist) while the open waits fails it with a reason that fits. The same render error on 3 frames in a row before the first picture fails it too, and fewer go to the banner.
+- **Fading controls are inert without a cover.** The full-player cover is gone. While the controls fade out, the title bar and control bar are drawn without click, hover, tooltip, focus, or window-control-area handlers (`Flick::hud_inert`, read by the shared button helpers, `titlebar_area`, and `window_controls`). Clicks fall through to the video, Show Here, the open card, and the drop target. A pointer move or press over the player brings the bars back.
+- **Try Again** turns the failure card into "Retrying *title*…" at once: no delay, no entrance, and the same layout, with the reason kept and Try Again dimmed. It clears the banner. Focus stays on Try Again, and the retry's load no longer moves focus to the player, a bug found while capturing.
+- **Keyboard origin is passed in.** `open`, `open_stream`, and `open_remote` take a `player_ui::Origin`, carried through path resolution and the remote quality check into `begin_playback`.
+  - Menu items and buttons record `ClickEvent::is_keyboard` for their actions.
+  - Palette Enter is the keyboard for any row, a stream included.
+  - Remote cards, the queue menu, and Try Again pass their click's origin.
+- **Timeline hover** keeps the pointer's spot when the timeline's bounds change, measuring it again from the window position. It ends only when the pointer is off the timeline. `player_ui::PreviewRequests` forgets a cancelled request's time, drops its late answer, and shows an image only with the time it was decoded for.
+- **Deleting the playing file** returns focus to the window. Picture in picture settles its chrome and buffering fades when reduce motion is on.
+
+Tested on `fix-33b` (branched from `86e2423`), on the Mac mini. `main` then moved twice, and both were merged in: to `d327c78` (#35, overlays and feedback), then `1a4efd7` (#34, library states).
+- **Conflicts:** in `chrome_ui.rs`, `library_ui.rs`, `palette_ui.rs`, `player_ui.rs`, `ui.rs`, and this file. The fixes kept their handlers, and #35's `overlays.clicked(event)` calls were kept beside them.
+- **Title-bar panels:** #35 shows hidden controls at once when a title-bar panel opens, through `controls_at_once`, keyed on the old fade's `controls_changes` counter. `set_controls_shown` now jumps `controls_fade` to shown for it instead, and the field is gone.
+- **#34's conflicts:** in `motion.rs` (its `SWITCH_SLIDE` beside the preview timings, and its public `Fade::running_at` beside `visible`) and this file.
+- **After the #35 merge:** formatting, both Clippy configurations, `cargo test --locked --features runtime-shaders --all-targets` (141 library, 390 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed.
+- **After the #34 merge:** formatting, both Clippy configurations, and the same `cargo test` (141 library, 415 desktop with 18 ignored, and every integration test), and the 13 real-libmpv tests passed again.
+- **Captures:** all taken before the merges.
+
+**Backend and unit checks** (before the merges)
+- `cargo fmt --all -- --check` passed. `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --all-targets` passed:
+  - 141 library unit tests
+  - 368 desktop unit tests (18 ignored), 9 more than `86e2423`
+  - 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests
+- New or rewritten unit tests:
+  - Ending without an error (end of file, stop, quit, redirect) fails a waiting open with its reason, and leaves a failure, a shown video, or nothing opening alone.
+  - The same render error 3 times in a row is persistent; one-off or changing errors aren't.
+  - Audio-only follows the selected video track: decoder unavailable, plain audio, album art, and before selection.
+  - A retry shows "Retrying" without waiting for the delay, with the failure card's controls, so Try Again keeps focus.
+  - Keyboard origin: Enter in the palette (any row) and a keyboard click (remote cards, menu items, Try Again) open without an entrance.
+  - A timeline that moves under a still pointer is measured again, and only one moving out from under it ends the hover.
+  - A cancelled preview decodes again on return, its late answer is dropped, and no image is shown with another spot's time.
+  - Picture rule (`shows_picture`) and `EndReason` mapping.
+- **Real libmpv:** all 13 `playback::tests::real_*` passed with IINA's libmpv (`--ignored --test-threads=1`).
+  - Fixtures, generated locally:
+    - `FLICK_TEST_VIDEO`, the 12 s fast-start clip from `scripts/make-test-video.sh --with-subtitles`
+    - a rotated copy
+    - a one-frame red clip
+    - an MP3 with a blue cover
+    - an MP3 without art
+  - The new `real_first_picture_is_detected_without_the_update_flag` keeps the render target at zero for 450 ms after each load, past the flip timeout. In order it opens:
+    - a paused clip, then the same clip again
+    - the red one-frame file, the blue album art, then the red file again, checking colors so the last file's frame never passes
+    - the MP3 without art, which never claims a picture
+    - a `flickstall://` stream that loads and blocks inside its media data, which never claims a picture
+    - the clip with the h264 decoder unavailable (`vd=…,-`), which never claims a picture and has its video track listed, unselected, with the sound selected
+    - the clip again, which plays
+  - It passed 8 times in a row. Each picture came 5–15 ms after the video was sized, through the frame-handed-over signal, not the fallback.
+  - With the fallback rule removed, it failed ("Same clip again: no first picture"), so it reproduces the stuck case. With `video-params/w` in place of `pixelformat`, it failed on the stalled stream ("A stream with nothing decoded claimed a picture").
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build).
+
+**Captures:** throwaway profiles, IINA's libmpv, `FLICK_AUDIO=null`, 1100×740 windows, dark scheme, screen locked, with the temporary screenshot driver (kept as a patch file and removed before committing). `HUD_OUT` was 2 s (20×) for the fade captures only.
+- **Driver stand-ins:**
+  - `open` called `Flick::open`, `stream` `open_stream`, `pause` set libmpv's `pause`, and `pip` called `handle(Control::Pip)`.
+  - `focus-retry` focused Try Again's handle with keyboard navigation on, as Tab would.
+  - `enter` sent real `keyDown:`/`keyUp:` NSEvents for Return to GPUI's view, so GPUI's keyboard activation ran Try Again's own handler.
+  - `move` and `click` sent real `mouseMoved:`, `mouseDown:`, and `mouseUp:` NSEvents.
+- **Server:** a loopback Ruby server. `/retry` answered 404 for its first 2 s, then waited 8 s before serving. `/slow` sent the header and 64 bytes of media data, then stalled.
+- **Paused local open (macOS style):** the 6 s clip opened and was paused 110 ms in, while `Opening`. "Opening clip.mp4…" showed at about 370 ms, and the first frame (0:00.000, paused) replaced it at 532 ms.
+- **Retry card staying put:**
+  - The stream failed with "Unable to open 127.0.0.1 video", "Playback failed: loading failed", Try Again, and Back.
+  - With Try Again focused, its focus ring showed. Return moved the state to `Opening { retry: true }`.
+  - At 200 ms and at 4 s the card read "Retrying 127.0.0.1 video…", with the spinner in the alert icon's place. The reason line and the buttons stayed exactly where they were, Try Again dimmed with its focus ring.
+  - The picture came when the server answered, at 8.3 s.
+  - On the first build the ring was gone during the retry, which led to the `begin_playback` focus fix.
+- **Fade-out over Show Here:**
+  - With the 60 s clip in picture in picture, the main window's bars were captured mid-fade over the placeholder, with the state log showing `controls=false`.
+  - A click on Show Here mid-fade closed picture in picture (its window left the window list). The video came back in the main window, and the press brought the controls back.
+- **Fade-out over Back:**
+  - The stalled `/slow` stream loaded (duration 0:12 shown) and stayed on "Opening 127.0.0.1 video…" with Back, with no false picture.
+  - The bars faded over it with `controls=false`. A click on Back mid-fade went to Home (`open=Idle`).
+  - On the first build, with the `video-params/w` signal, this stream showed the previous video's frame as its picture.
+- **Windows-style title bar during a fade-out:**
+  - Hovering the media information button showed its hover fill and the "Media information (I)" tooltip.
+  - About 0.4 s into the fade, with the pointer still over it, the tooltip was gone, the button had no hover fill, and the back arrow, title, and icons were dimmed.
+  - On macOS, Flick draws no caption buttons (`draws_window_controls` is false; the traffic lights are the system's).
+
+**Reasoned from code only**
+- That the fading bars register no window-control areas. Windows hit-tests those, and this Mac can't show it.
+- The keyboard origin reaching `begin_playback` from the palette's stream row, remote cards, and the context, search, and queue menus. Unit tests cover the pieces those paths use; no keyboard-started open was captured, and the entrance is the only visible difference.
+- Re-measuring the timeline hover on a long video, whose labels change width (unit test only).
+- A redirect or stop before the first picture failing the open (unit tests; libmpv not driven into them), and a persistent render error failing it.
+- Focus returning after deleting the playing file, and picture in picture's fades settling when reduce motion turns on.
+
+**Not done**
+- No clicks or key presses by a person: the driver sent real NSEvents. Motion was seen only as stills, at 20× for the fades.
+- No reduce-motion or light-scheme captures, and no capture of an audio-only or undecodable-video open in the app (the real-libmpv test covers the backend).
+- `apps/desktop/tests/playback_actor_backend` got its `EndFile` matches updated but wasn't run. It fails to build with the same 19 errors at `86e2423` (`crate::video_adjust`, `crate::theme`, `AudioDevice`, and others), unrelated to this change.
+- No interactive playback with audio. No release build, and no build with full Xcode.
+
+#### Merged with main after #31
+
+`main` gained #31, which split the shared code into crates. The code from this PR moved to the crate paths: `flick::catalog::` is now `flick_torrent::catalog::`, and `flick::fetch::` is now `flick_fetch::`, with the rest following #31's rewrites. After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (the workspace with `runtime-shaders`, and `--no-default-features`), and `cargo test --locked --features runtime-shaders --workspace` passed.
+
+### Workspace crates, step 2 of 2, on 2026-11-29
+
+The shared code that never touches GPUI or libmpv is now in four crates, and `flick-serve` is its own app:
+- **`crates/flick-core`:** `library` and `presentation`.
+- **`crates/flick-fetch`:** link downloads, `subtitles`, and the `flick-fetch` diagnostic.
+- **`crates/flick-torrent`:** transfers, `catalog`, and the `flick-transfer` diagnostic.
+- **`crates/flick-remote`:** the protocol and server.
+- **`apps/serve`:** `flick-serve`. Its end-to-end tests moved there with it, because they start its binary (`CARGO_BIN_EXE_flick-serve`).
+
+The rest of the change:
+- **Dependencies and versions:** the root manifest lists every shared dependency version once in `[workspace.dependencies]`. Every crate inherits the workspace version, and `knope.toml` bumps all six `Cargo.lock` entries together.
+- **CI:** the job that skips the desktop app is now "Crates without desktop". It lints and tests everything but the desktop app (`--workspace --exclude flick`) and checks their dependency tree for GPUI. That replaces `--no-default-features`.
+- **Commands:** `cargo run` needs `--package flick` in the workspace. The README, CONTRIBUTING, TRANSFERS, REMOTE, and the serve installer say so.
+
+Tested on branch `t3/workspace-crates`, on top of `t3/monorepo-layout`, on the Mac mini:
+
+- **Rust checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --workspace --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --workspace --no-default-features --all-targets -- -D warnings` passed.
+  - Both test runs passed with the same totals as before the split:
+    - library unit tests: 141, now 7 in `flick-core`, 51 in `flick-fetch` (1 ignored), 62 in `flick-remote`, and 21 in `flick-torrent`
+    - desktop unit tests (`runtime-shaders` run): 342, 17 ignored
+    - integration tests: 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer
+- **Dependency isolation:** `cargo tree --workspace --exclude flick` contains no `gpui`, `blade-graphics`, `cocoa`, `metal`, or `winit`, and the desktop app's tree does contain `gpui`.
+- **Knope 0.24.0:** `knope --validate` passed. A dry run with a throwaway patch changeset would set the workspace version and the `flick`, `flick-core`, `flick-fetch`, `flick-remote`, `flick-serve`, and `flick-torrent` entries in `Cargo.lock` to 0.1.2.
+- **Lint:** actionlint 1.7.12 passed on the workflows. ShellCheck 0.11.0 passed on the scripts this change touches. `scripts/make-test-video.sh` has an SC2016 info note on `main` too, and CI doesn't check that file.
+- **Not done:** no release build or package was made from this layout. The `macos-package` job and `release.yml` build `--package flick` the same way they did in step 1.
+
+#### Merged with main after #35
+
+`main` gained #32 (the shorter README) and #35 (overlays and feedback). The README now matches `main`'s, which already says `cargo run --locked --package flick`. #35's new code was moved to the crate paths: `flick::catalog::` is now `flick_torrent::catalog::`, and `flick::fetch::` is now `flick_fetch::`. After the merge, `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed for the workspace with `runtime-shaders`, and for `--workspace --exclude flick`. `cargo test --locked --features runtime-shaders --workspace` passed.
+
+#### Merged with main after #34
+
+`main` gained #34 (library, import, and Downloads states). The only code conflict was `fetch_ui.rs`'s imports, which now take both sides. After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (the workspace with `runtime-shaders`, and `--workspace --exclude flick`), and `cargo test --locked --features runtime-shaders --workspace` passed.
+
+### Library, import, and Downloads states on 2026-11-29
+
+Batch 3 of the motion and state work, stacked on the workspace layout (#29) and the motion foundation (#30). It fixes the council's library findings.
+- **Posters:** a poster still loading shows its placeholder instead of black. GPUI's `img()` draws nothing for its first 200 ms. The frame now carries the placeholder's own fill, set one pixel in so it can't ring a loaded poster's anti-aliased edge. The image has an ID so `with_loading` works, and gets the placeholder for both `with_loading` and `with_fallback`. The remote card does the same. Its image is already decoded, so it needs only the fallback. Posters don't fade in on arrival. While posters are being extracted, every arrival would keep the root library view drawing at display rate.
+- **Empty states:** `empty_state` takes dynamic text, an icon slot that can hold a spinner without changing size, and a row of actions:
+  - an empty library: Add Folder… and Add Videos…
+  - a filter or search that matches nothing: Show All Videos, or Clear Search on Shows
+  - empty History: Browse All Videos, or Open Video… when the library is empty
+  - empty Downloads: Paste Link and Share Files…
+
+  Home hides "See All" when Recently Added is empty.
+- **Imports:** one `Import` state, idle, running, or nothing found, replaces the `importing` flag in `ui.rs`. It counts overlapping imports.
+  - The welcome screen stays up during an import into an empty library, and its drop area is the only status area. The spinner joins after `LOADING_DELAY` and stays at least `LOADING_MIN`.
+  - An import that found nothing says "No supported videos in *folder*" there, on the empty library page, or on empty Shows, with Choose Another Folder. On other pages it's a notice.
+  - A finished import calls `show_status("Added N videos")`, or "Already in your library". Batch 2 draws the status in the library.
+  - The import's notice, on every page that doesn't draw the import itself, waits for `LOADING_DELAY` and stays for `LOADING_MIN`, through `motion::Delayed`.
+  - Dropping only torrent files doesn't touch the import state.
+- **Downloads:** `DownloadsEmpty` picks the page's empty state:
+  - "Checking saved downloads…" with the spinner while transfers are checking, or ready with no list yet, after `LOADING_DELAY` and for at least `LOADING_MIN`
+  - the reason with **Retry** when they're unavailable. Other pages show the reason in a notice with Retry downloads.
+  - "No transfers yet" only once the list has arrived empty
+- **Link download rows:**
+  - Try Again keeps the row's place and its element key, and shows "Retrying…" until the new attempt passes its start. The attempt gets a new service ID, so a late event from the failed attempt can't touch it.
+  - Waits with no percentage show a static dashed track, one painted element, instead of an empty bar, through `motion::Delayed`: starting, processing, verifying, downloading with no known size, and a remote "Starting…" or "Processing…".
+  - Failed local, remote, and torrent rows show `circle-alert`.
+- **Switch:** a click slides the knob over `motion::SWITCH_SLIDE` (120 ms) with `ease_out`, from a `motion::Fade`, so a second click mid-slide turns back from where the knob is. One track takes its color from the same progress. It never animates when Settings opens, when toggled from the keyboard, or under reduce motion.
+- **Buttons:** `button_frame` has an instant `.active()` style for each of the seven styles:
+  - a step darker than hover on macOS, GNOME, and the company styles
+  - a step away from the label on Windows, with the label kept opaque
+  - Lemon UI's face pressed onto its frame on PostHog
+
+Outside this batch's files, in `ui.rs` only: the `Flick` struct's `importing` field became `import`, and a `switch_slide` field was added. In `page_body`'s notices: the import notice reads the new state, and the Downloads notice is derived from `transfer_availability`.
+
+Tested on branch `t3/polish-library-states` from `d36c8dc`, on the Mac mini:
+
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 350 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Five new unit tests:**
+  - an import's outcome: added, already there, nothing found by folder name, or quiet for errors and torrents
+  - overlapping imports
+  - Downloads' empty state for checking, ready without a list, ready, and unavailable
+  - link-download fractions for each stage
+  - a clicked switch's slide reversing and starting per switch
+
+  The remote fetch test now also covers the waits with no percentage.
+- **Captures:** a `runtime-shaders` debug build, using IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, a throwaway profile, and the temporary screenshot driver, which was removed before committing. Media were APFS clones of `~/Movies/flick-test/Flick Test 1080p.mp4` under worst-case names. Posters were a real frame, a corrupt file, and a 12000×6750 PNG that decodes slowly. Link downloads used a generated yt-dlp stand-in (`FLICK_YTDLP`) that only contacted a Ruby loopback server answering HTTP 500 on `127.0.0.1`; nothing reached the Internet. Seen in captures:
+  - **The welcome screen:**
+    - idle
+    - importing before the delay: the label with no spinner
+    - importing after the delay, with the spinner
+    - nothing found after a real `import_folder` of a folder with only a text file and a JPEG
+    - a real import of a two-clip folder, landing on Home with posters
+    - a 75-character folder name at 760×500, kept to one truncated line so the drop area keeps its height
+  - **Library pages:**
+    - All Videos with an empty library and with nothing found, at 760×500
+    - Shows empty, with Add Folder…
+    - History empty, with Browse All Videos
+    - "No videos match "zzz budapest"" with Show All Videos
+    - "Nothing in progress"
+  - **Posters:** loading showed the placeholder, never black. The corrupt file showed the placeholder. The huge PNG showed the placeholder, then the image with no colored ring at its edge after the inset fix.
+  - **Downloads:**
+    - checking, with the spinner
+    - unavailable, with the reason and Retry
+    - empty, with Paste Link and Share Files…, reached through a real ready list at startup
+  - **Link rows:**
+    - failed, with `circle-alert`, the reason, and Try Again
+    - waiting before the delay (plain track) and after it (dashed), for starting yt-dlp and for processing
+    - Try Again: the row stayed third with "Retrying…", first with the plain track, then dashed. Seen at 1100×740 in Mac dark and at 760×500 in Mac light.
+  - **The switch:**
+    - slowed 25× temporarily: the knob mid-slide over a fading track, at rest after
+    - a second toggle mid-slide turned back from where the knob was, with no jump
+    - under reduce motion, the knob was at its new place on the first frame
+  - **The import notice** in a library with videos: hidden before the delay, then shown.
+- **Styles and sizes captured:** Mac dark and light, Windows light, and Cloudflare dark; 1100×740 and 760×500; reduce motion on and off.
+- **Driver stand-ins** for clicks:
+  - `import_folder` for Add Folder…'s result
+  - `download_link_here` for a pasted link
+  - the same `retry_fetch` Try Again calls
+  - `set_appearance` for the style, reduce motion, and the autoplay switch, plus the click's `SwitchSlide::toggled`
+  - `show_page` for navigation
+
+  The driver also forced some states directly:
+  - `Import::Running` with a past start time
+  - `Import::NothingFound`
+  - `TransferAvailability::Checking` and `Unavailable`
+
+  A download folder with no permissions didn't make transfers unavailable, so the unavailable state was forced.
+- **Not done:**
+  - No real clicks reached the window, because the screen was locked. The `.active()` press styles weren't seen; they come from code only.
+  - Motion was seen only in still captures, not felt.
+  - The "Added N videos" status can't be seen in the library until batch 2 draws it there.
+  - The notice staying up for `LOADING_MIN` after the import ends wasn't seen conclusively: driver timing is ±150 ms. `motion::Delayed`'s own test covers it.
+  - The remote card poster wasn't captured; it would need a paired loopback server.
+  - No shipping build (full Xcode) and no interactive playback.
+  - In these captures, the shared spinner still draws the default icon set's "skip 10 s" glyph; batch 1 (#33) replaces it.
+
+#### Council round 1 fixes
+
+All three council reviewers blocked round 1 (GPT Sol 6/10, Claude Opus 6.5/10, Gemini 6/10). The fixes, on `fix-34` after merging `main` (#29, #30, #32):
+1. **Unavailable is said once.** Nothing writes the condition into `self.error` any more: not the availability event, not the pending-open path in `ui.rs`, and not the `Error` events the service also sends for a failed startup and for each command it turns away (`repeats_unavailable`). Downloads shows its own state. Other pages, the welcome screen included, show one notice with the reason and Retry downloads. The advice fits the failure: the reason always, and folder access only for a permissions error.
+2. **The local section with machines paired** comes from the same state: blank under the delay, "Checking saved downloads…" after it, nothing while unavailable, and "No transfers on this computer." when there are none.
+3. **Imports from other pages.** The notice is left out only where the page draws the import: Home and All Videos with an empty library, and empty Shows, which now shows the running import or "nothing found" instead of "No shows yet". History, Downloads, and Settings get the notice, then "No supported videos in *folder*" with Choose Another Folder….
+4. **"Nothing found" clears** when the store's revision moves (the library or recent list changed), when another page is chosen, and when it's seen from a page other than its own.
+5. **Timing.** A `Wait` in `library_ui.rs` wraps `motion::Delayed` and asks for one redraw when its answer next changes by time alone, instead of fixed `+20 ms` timers. It drives the import's spinner and notice (fed from `begin_import` and `finish_import` too), Downloads' restore and retry, and link rows. Retry stays in place as "Retrying…" until the retry settles. An import's notice keeps its minimum only where it was already showing, so an import from the welcome screen doesn't flash a notice over the videos it added.
+6. **Download bars.** Before the dashes, a bar keeps its last fraction, or is full for processing and verifying; a fresh start is blank, never 0%. A wait that ends while its dashes are held gets a redraw at the hold's end. The dashes are one `canvas` that paints across the real width.
+7. **The switch** draws one track whose color, ring, and knob come from the knob's progress, blended with premultiplied alpha so Windows' transparent off track doesn't darken. A keyboard toggle, or a toggle from anywhere other than this switch's click, clears the slide. `SWITCH_SLIDE` moved to `motion.rs`.
+8. **Pressed buttons** step away from their label (Windows, macOS, GNOME, Cloudflare, and Linear primaries), keep Geist's direction on Vercel when it stays legible, and back off toward the resting fill where a style's pressed fill would fall under the theme's target. That target is 4.5:1, or 7:1 under high contrast, where some secondary fills used to fall to about 3.7:1.
+9. **Search copy** reads the same trimmed `search_words()` as the filters.
+10. **Remote card poster** is clipped to the frame's rounded corners.
+11. **The welcome drop area** has a tooltip with the full text on its truncated line, vertical padding, and a minimum height that fits its tallest state at the default text size.
+
+Outside this PR's files, a few lines each: `motion.rs` gained only `SWITCH_SLIDE`; `ui.rs` derives `Debug, Eq` on `Page`, clears "nothing found" in `show_page`, and no longer writes the unavailable reason into `self.error` on a pending open; `theme.rs` has a test-only `Fonts::for_tests`. In `page_body`'s notices (#35's area): the downloads notice replaced the bare Retry button, the import notice gained "nothing found", the pending-open wording changed, and the welcome screen shows the downloads notice.
+
+Tested on `fix-34` on the Mac mini:
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - Both clippy configurations (`--features runtime-shaders` and `--no-default-features`, each with `--all-targets -- -D warnings`) passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 361 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The merge of `main` alone passed the same checks first.
+- **Eleven new unit tests:**
+  - Downloads' states with machines paired
+  - a failed startup reported once
+  - imports started from other pages, including the ended import's notice
+  - "nothing found" clearing
+  - the unavailable wording
+  - `Wait` arming one redraw
+  - the bar fraction during and after a wait
+  - the switch track following the knob
+  - a switch reversing mid-slide
+  - a keyboard toggle mid-slide
+  - every style's pressed button keeping its label's contrast, across schemes, accents, and high contrast
+
+  The Downloads empty-state test now also covers Retry keeping the unavailable state, and the overlapping-imports test lost its spinner checks, which `Wait` replaced.
+- **Captures:** a `runtime-shaders` debug build with IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, throwaway profiles, and a temporary driver, removed before committing. The driver ran timed steps, captured from inside the app, and synthesized pointer events. Seen in captures:
+  - **Unavailable, for real:** the profile's `transfers` folder was `chmod 000`. Home showed one notice ("Downloads are unavailable. Could not establish saved transfer ownership: … Permission denied (os error 13). Check that Flick can read and write its download and data folders, then retry." with Retry downloads), and Downloads showed only its own state with Retry. No error banner was cleared to get there. An earlier capture that cleared it hid the service's duplicate `Error` event, which is why that event is now dropped.
+  - **Paired machine:** a loopback `flick-serve` on `127.0.0.1` with `--allow-downloads --local-transfers` and throwaway state, paired through the real `add_pairing`. "This Mac" read "No transfers on this computer." With the folder locked, the section had no line under one notice. With the folder restored, Retry read "Retrying…" in place, then the notice went and the line came back.
+  - **An import from empty Shows** of a real folder of about a million entries with no videos: "Adding videos from *folder*…" in place of "No shows yet" at 100 ms with no spinner, the spinner at 350 ms and 600 ms, then "No supported videos in *folder*" with Choose Another Folder…. From empty History: no notice at 100 ms, the notice at 350 ms, then the "nothing found" notice with Choose Another Folder…. Choosing Shows afterward showed "No shows yet" again.
+  - **The switch, Windows light, slowed 10×:** forward at about 160 ms and reversed at 120 ms then captured 40 ms later showed the knob at the same place over the same half-blue track. It then settled at on. A keyboard toggle mid-slide showed the result at rest.
+  - **Pressed primary, Windows light:** a synthesized mouse-down on Retry. At rest #005FB8, hover #2D7BC4, pressed #00529E, with an opaque white label, about 7.6:1. Released off the button, so no click.
+  - **The welcome drop area at 760×500:** at 150% text, "Choose Another Folder…" has about 15 px of padding above the dashed border. At 100%, the "nothing found" state is the minimum 120 px, the same as idle. Hovering the truncated line showed the full folder name in a tooltip.
+- **Styles captured:** Mac dark and light, and Windows light; 1100×740 and 760×500; text at 100% and 150%.
+- **Driver stand-ins** for clicks:
+  - `import_folder` for Add Folder…'s result
+  - `retry_transfers` for Retry
+  - `add_pairing` for a pasted pairing string
+  - `set_appearance` plus the click's `SwitchSlide::after_toggle` for the switch, with `keyboard` set for a key press
+  - `show_page` for navigation
+  - NSEvent `mouseMoved:`, `mouseDown:`, and `mouseUp:` for hover and press
+
+  No state was forced.
+- **Not done:**
+  - Nothing was clicked by a person, and motion was seen only in stills.
+  - Not captured, only tested: "Checking saved downloads…" with machines paired (restores here finish under the delay), the ended import's notice not flashing over new videos, and the stuck-dash redraw.
+  - The remote card poster wasn't captured.
+  - The welcome screen at 760×500 and 150% text overflows: its logo slides under the toolbar and the hint line is cut off. That predates this PR.
+  - Windows' primary hover fill gives white text about 4.4:1. That predates this PR and is outside these fixes.
+  - No shipping build (full Xcode) and no interactive playback.
+
+#### Council round 2 fixes
+
+Round 2: Claude Opus 8.5/10 (Approve), Gemini 7.5/10 (Block), GPT Sol 7/10 (Block). The fixes, on `fix-34b` from `7d7e3f4`; `main` hadn't moved since round 1's merge:
+1. **Rejected commands don't repeat "unavailable".** `Resolved(Err)` and `Shared(Err)` now go through the same check as `Error` (`event_banner`). A magnet or share that the failed service turns away comes back with the startup's exact message, which the unavailable state already shows with Retry.
+2. **A settled check replaces its indicator at once.** `downloads_view` holds the indicator for `LOADING_MIN` only before an empty answer. A failure shows its current reason with Retry right away. Transfers that come back show with no notice above them. Retry's label returns as soon as a retry settles, so a second retry can't start under "Retrying…".
+3. **Retry keeps one width.** Its label sits over zero-height copies of both labels, so the button is as wide as the wider of its label ("Retry" or "Retry downloads") and "Retrying…". The notice beside it doesn't rewrap. While retrying, it takes the frame's resting style with no hover or press style, dimmed to 60%, with no pointer cursor or click handler. It keeps its ID and focus handle.
+4. **The last import that finds nothing always says so,** on the page it finished on, whatever the library holds. Home and All Videos with videos get the notice with Choose Another Folder…. Shows with only movies draws it in place of "No shows yet" until the user leaves. `Import::finish_with` holds the rule; it doesn't use `show_status`.
+5. **Paired Home.** Home leaves the import to its notice unless it draws the empty library itself (`home_draws_empty`). With a paired server and no local videos it lists the remote libraries, so the notice shows the progress and the result.
+6. **Every page change ends "nothing found".** All seven places that set `self.page` now call `Flick::set_page`, which calls `change_page`. Besides `show_page`, they are GNOME's Find shortcut (`focus_search`) and the five places that open Downloads: for a magnet, for a share (while checking and when done), for a link download, and for a remote save. A unit test fails if any `ui` module assigns the page directly.
+7. **The welcome screen puts the import notice down.** The notice's frame (`import_notice_frame`) is now worked out before the welcome screen returns, and the welcome screen counts as drawing the import, so `import_notice_up` goes false there.
+8. **`Wait`'s clock.** `motion::Delayed::next_change` gives the next change from the delay's own start and shown instants, and `Wait` no longer keeps separate ones. A redraw that's already due waits `REDRAW_SLACK` (4 ms), never zero.
+9. **"This Mac" on paired Downloads** is left out when the unavailable notice is all it would head.
+10. **The last dash** gets `Corners::all(height / 2.).clamp_radii_for_quad_size(size)`. `dash_quads` lays out the dashes.
+
+Not changed: the remote poster's corners under `ObjectFit::Cover`, which match local posters on `main`.
+
+Outside this PR's files: `motion.rs` gained `Delayed::next_change`, placed between `visible` and `pending`, away from #33's `Delayed` changes. In `ui.rs`, `show_page` and `focus_search` call `set_page`. `remote_library_ui.rs`'s `show_downloads_for_remote` calls it too. In `page_body`'s notice area (#35's), the import notice's computation moved above the welcome screen's return.
+
+Tested on `fix-34b` on the Mac mini:
+- **Checks**
+  - `cargo fmt --all -- --check` passed.
+  - Both clippy configurations (`--features runtime-shaders` and `--no-default-features`, each with `--all-targets -- -D warnings`) passed.
+  - `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library unit tests and 369 desktop unit tests (17 ignored), plus 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Eight new unit tests:**
+  - `Resolved` and `Shared` errors carrying the startup message raise no banner, while their own errors still do
+  - a settled failure or success replacing the indicator during its hold, while an empty answer still waits it out
+  - an import that finds nothing in a library with videos, on Home and on Shows with only movies, and one that isn't the last
+  - paired Home leaving the import to its notice
+  - "nothing found" ending on page changes that bypass `show_page`, plus the check for direct page assignments
+  - the welcome screen putting the notice down
+  - `Wait` redrawing after the delay's own change, and never with a zero timer
+  - the last dash's radii clamped to its own size
+
+  The paired-Downloads and import-page tests use the new `downloads_view` and `draws_import` signatures.
+- **Captures:** a `runtime-shaders` debug build with IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, a throwaway profile, and a temporary driver, removed before committing.
+  - **How unavailability was made real:** the profile's `transfers/explicit-shares.json` was a FIFO, which `TransferSession::start` reads with a blocking read. Writing garbage to it failed startup; writing the saved JSON let startup succeed. The driver wrote each one at a chosen moment, so a failure or a success could land after the indicator came up.
+  - **Fixtures:** the saved transfer came from a real share of an APFS clone of the test clip, with `FLICK_LOCAL_TRANSFERS=1`. The failed link row came from a `FLICK_YTDLP` stand-in that exits with an error without touching the network.
+
+  Seen in captures:
+  - **A retry failing during the hold:**
+    - **Downloads' empty state, 1100×740:** "Retrying…" (busy) with the old reason and the spinner at +350 ms. The failure was written at +518 ms. At +585 ms, with the hold still up, the page showed the new reason ("invalid type: integer `1`…"), the alert icon, and Retry.
+    - **The notice above a failed link row, 760×500:** at +451 ms, the new reason and Retry in place of "Retrying…".
+  - **A slow successful retry, Downloads:** "Retrying…" with the spinner at +340 ms, and the saved JSON written at +356 ms. At +422 ms, with the hold still up, the restored row ("Checking files… 2%") showed with no notice above it.
+  - **An empty import into a library with five videos:**
+    - Home showed "No supported videos in empty-folder" with Choose Another Folder… above Recently Added.
+    - Shows, with only movies, showed the same in place of "No shows yet".
+    - After going to All Videos and back, Shows showed "No shows yet".
+  - **Retry's width,** measured in pixels; it was the same at rest, retrying, and failed:
+    - Downloads' empty state: x 611–696
+    - the Downloads notice at 760×500: x 641–726, with the notice text wrapping the same
+    - Home's "Retry downloads" notice at 760×500: x 601–726
+- **Styles captured:** Mac dark, at 1100×740 and 760×500.
+- **Driver stand-ins** for clicks:
+  - `retry_transfers` for Retry
+  - `import_folder` for Add Folder…'s result
+  - `show_page` for navigation
+  - `send(ServiceCommand::Share)` for Share Files…'s result
+  - `download_link_here` for a pasted link
+  - `poll_services` just before a capture, standing in for the 500 ms library tick that would pick up the event anyway
+
+  The driver logged each capture's time since Retry and whether the indicator's hold was up. No state was forced.
+- **Not done:**
+  - Nobody clicked. The busy button's missing hover and press styles come from code only.
+  - Not captured, only unit tested: paired Home's import notice, "This Mac" with only the notice, the welcome flag, GNOME's Find clearing "nothing found", and the clamped last dash. No `Resolved` or `Shared` rejection was captured.
+  - "Nothing found" still lapses when the store's revision moves, and poster and metadata updates move it too. In a library still extracting posters, the notice can go early. This is reasoned from code and not changed here.
+  - The spinner still draws the "skip 10 s" glyph, which #33 replaces.
+  - No shipping build (full Xcode) and no interactive playback.
+
+#### Council round 3 fixes
+
+GPT Sol blocked round 3 on `2a5669d` at 8/10. Two of its findings are fixed here, on branch `t3/polish-library-states`, with `runtime-shaders`:
+- **A retry that worked with nothing to list.** It kept "Downloads are unavailable" and "Retrying…" with the old reason for the rest of the indicator's minimum, including above link or remote rows. `downloads_view` now holds the indicator only for a first check ("Checking saved downloads…"). A retry's indicator is the notice that was already up, so it goes the moment the retry works.
+- **A rejection queued before Retry.** A magnet or share sent while Downloads was unavailable is rejected with the startup reason. If Retry was pressed before that event arrived, the state already said Checking, so the rejection came through as a second banner. `event_banner` also drops a repeat of the reason the running retry was chosen for.
+
+After round 3 (Claude Opus approved at 9/10, Gemini at 8.5/10), one more change came from Gemini:
+- **Dismiss on "No supported videos in …".** The notice on a page with videos had only Choose Another Folder…, so it stayed until the page changed. It now has a Dismiss button, like the error, which clears the result the same way leaving the page does.
+
+Gemini's other round-3 finding, a retry that worked holding the notice over link or remote rows, is the first fix above.
+
+Not changed:
+- **The indicator stays marked as shown after a settled answer skips its hold.** Opus and Gemini both noted this. Clicking Retry again within about 400 ms shows "Retrying…" at once, which is direct feedback to the click.
+- **"Adding videos…" carried to another page.** If an import settles during its hold and the user changes page, the import notice can show on the new page for the rest of the hold, under 400 ms. The import isn't tied to a page.
+- **Pressing the busy Retry button moves focus to the window.** Every focusable button does that on a pointer press, so the busy one behaves like the rest.
+
+Checks:
+- **Static checks:** `cargo fmt --all` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 369 desktop tests (17 ignored), and the integration suites. `a_settled_check_replaces_the_indicator_at_once` now expects a retry that worked with no rows to drop the notice. The `event_banner` test covers a rejection arriving while a retry checks.
+- **Not done:** no captures for this pass. Both cases last under 400 ms or depend on event order, and are covered by the tests.
+
+#### CodeRabbit review fixes
+
+CodeRabbit left eight comments on `291f980`. Four are fixed here, on branch `t3/polish-library-states`, with `runtime-shaders`:
+- **The switch tests no longer depend on the clock.** `Fade` gained `value_at`, `running_at`, and a public `retarget_at`, and `SwitchSlide::toggled` and `after_toggle` take the instant. The four switch tests pass explicit times, so a runner stalling for 120 ms can't fail them.
+- **The import notice's hold stays on its page.** `set_page` clears `import_notice_up` when the page actually changes, so a finished import's "Adding videos…" doesn't carry to the next page for the rest of its minimum. Sol raised this in round 3 too.
+- **Picking only `.torrent` files doesn't start a video import.** That import used to replace "No supported videos" on Home and then end quietly. Dropping the same files never started one.
+- **Only a Downloads indicator a frame drew is held.** If the check passed its delay between frames (the events advance the clock) and then settled empty, the next frame showed "Checking saved downloads…" for 400 ms after the check had finished. `local_downloads` now records the check only when rendering, so that case shows "No transfers yet" straight away.
+
+CodeRabbit's replies on `b745cfa` found two gaps, fixed next:
+- **A torrent-only batch still cleared "No supported videos".** `add_imported` with no videos still bumped the store revision, which ends the result. It now returns early, in the picker and the drop flow alike.
+- **A check could be held that no layout drew.** With link rows and no paired machine, `downloads_page` drew no check but still recorded one. `draws_local_check` now decides the `rendering` flag: the empty state, or the line under this computer's name when machines are paired and it has no rows. A unit test covers the four layouts.
+
+On `b745cfa`, GitHub's Ubuntu job failed once in `remote_serve::tests::paired_flicks_download_through_the_window_worker_from_a_loopback_seed`: the `TransferCommand::Remove` at `remote_serve.rs:2184` didn't answer `Done`. This PR doesn't touch `remote_serve.rs` or the transfer crates, the test passed on macOS and Windows in the same run, and it passes locally. It looks like a timing race in that test, alongside the known `remote_serve` storage race.
+
+Not changed:
+- **The changeset's import confirmation, and "Already in your library".** Both go through `show_status`, which #35's toast host now draws over the library. The comments predate merging `main`.
+- **`single_folder`'s `is_dir()` on a drop.** It runs once per drop on a path the system just handed over, to name the folder in "Adding videos from …".
+- **No check status beside link downloads when no machine is paired.** The page lists the link rows meanwhile, and the local rows appear when the check ends. A status line there would be a new layout.
+
+Checks: `cargo fmt --all` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `runtime-shaders` and with `--no-default-features`. `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 391 desktop tests (17 ignored), and the integration suites. No captures were taken for this pass.
+
+#### Merged with main after #35
+
+`main` gained #35 (overlays and feedback), which also rewrote the notice area above each library page. The merge keeps both:
+- #35's pinned, capped error above `page-scroll`, and the fade-ins for the update and transfers notices.
+- This PR's import notice, which replaces #35's plain "Adding videos from your folder…", and this PR's unavailable notice with its Retry button. That notice replaces #35's lone "Retry downloads" button and now fades in with #35's `transfers_notice` opacity.
+- The transfers notice's presence follows `local_transfers()` instead of `transfer_availability`, so a retry, which sets the availability to Checking, doesn't drop the notice. A retry that fails doesn't fade it in again.
+
+After the merge, `cargo fmt --all -- --check`, clippy with `-D warnings` (with `runtime-shaders` and with `--no-default-features`), and `cargo test --locked --features runtime-shaders --package flick` passed. No captures were taken of the merged result.
+
+### Overlays and feedback on 2026-11-29
+
+The second motion batch, on top of the shared motion foundation:
+As of the round-2 council fixes (the first list below describes the branch as it is now):
+- **A toast host over every view** (`overlays_ui.rs`) draws `self.status`. It sits at the bottom center of the page in the library and under the title bar over a video, and the pill moved out of `player_ui.rs`. Copy Magnet Link uses it.
+  - Over the library, a pointer-started toast fades and rises in.
+  - Over a video (volume, seek, speed, tracks), a toast appears at full opacity and only fades out.
+  - Its opacity lives in `overlays_ui::Toast`, not an animation ID. A new text while it shows replaces the words; a message during the fade-out turns the fade around from its current opacity, and a keyboard-started one settles at full opacity at once.
+- **Player panels** fade in a few pixels from their trigger's side. Each `Menu` is its own appearance, with the input that opened it. Queue, Media Information, and Keyboard Shortcuts hang under the title-bar buttons, placed in prepaint (`overlays_ui::under_trigger`) from the button group's bounds measured earlier in the same frame, and kept 8 px from the window edge. One opened while the controls are hidden (by a key, or from the menu bar) shows them at once, with no fade, so the panel is never drawn at a fallback place first. That holds whether the frame or the controls tick shows them first: `set_controls_shown` marks the change.
+- **Card, remote-card, and Downloads menus**, and the search menu, fade in with opacity only.
+- **`dialog()`:**
+  - The dimmer and panel fade in place, with no rise. Their opacity is a level kept in `overlays_ui::Dialog`, not an animation ID, so a close during the entrance, or a reopen during the fade-out, turns around from the current opacity.
+  - After a pointer close, a copy of its last contents fades out and only draws. It has no cover, handlers, tab stops, hover, or cursor: its actions are `chrome_ui::inert_button`s (`button_frame`'s base style without its hover style), and the transfer-delete file list stops scrolling, with its rows where the list was scrolled.
+  - Closed from the keyboard or with Reduce Motion on, it goes at once.
+  - On every close, however it closed, focus returns to the window while it is still in the dialog (on its buttons, or on the window). Whatever took focus in the meantime, such as the command center opened from the menu bar, keeps it.
+- **Animation rules:** anything started by a key press, or with Reduce Motion on, appears and goes at once. Turning on Reduce Motion also settles notices, toasts, menus, panels, and dialogs already moving.
+  - A keystroke interceptor (`cx.intercept_keystrokes`) records key presses before GPUI dispatches their actions, so ⌘V into a field counts. Releasing a modifier alone doesn't.
+  - Window-level mouse listeners, registered from a canvas, clear it on any press, move, or scroll, wherever the pointer is. An overlay covering the root can't block them. A move or scroll doesn't undo a key press made since the last frame, so a shortcut such as I pressed while the pointer moves still counts as the keyboard in the frame that shows its panel.
+  - A click that opens or closes something takes its source from the click event itself (`ClickEvent::is_keyboard`), for the frame that shows the result. That covers the shared buttons (`button`, `tinted_icon_button`, `glass_item`), the card menus' items, and the player's Speed and labeled title-bar buttons. Space released on a focused button after a pointer move still counts as the keyboard.
+- **Online search, in the command palette and the menu under the search field,** has one state at a time from the shared `palette_ui::online_state`: offer, searching, results, nothing found, or failed with Try Again. A search that can't reach the services ends as failed with the reason. The palette's spinner (`palette_ui::SearchSpinner`, keyed to the search generation) waits `motion::LOADING_DELAY`, woken by one timer rather than a frame each frame. Once shown, it stays at least `motion::LOADING_MIN`: results that arrive sooner show at once, and the spinner stays beside them, alone in its room, for the rest of the minimum. Its room is kept on the searching and nothing-found lines, so their words don't move.
+- **The library's error banner** is pinned above `page-scroll`, and fades in again when a new error replaces it. Its words scroll past 100 px, about five lines, so long details never push the page or Dismiss away. Other words start at their first line.
+- **The update and transfers-unavailable notices, and the error,** fade in, timed from when they appeared. They follow their condition in every view, so coming back from a video doesn't replay the fade, and only the library draws it. Their height doesn't animate.
+- **A drop target** shows while files are dragged over the window: an accent ring, a tint, and "Drop to add to library" or "Drop to play".
+  - It has no hit area. It is painted only where a probe hit area, the root's first child, is hovered. Nothing sits between the probe and the root's own hit area, so that is exactly where the root's `on_drop` takes the drop: not over a dialog, menu, palette, or player panel.
+  - The label comes from `drop_adds_to_library`, which `on_drop` also uses.
+
+Round 1 as first submitted (`2da528d`) is recorded next; the round-1 council fixes follow it.
+
+Tested on branch `t3/overlays-and-feedback`, on top of `t3/motion-foundation`, with `runtime-shaders` (this Mac has no full Xcode):
+
+- **Static checks:** `cargo fmt --check` passed, and clippy with `-D warnings` passed with `runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --features runtime-shaders --all-targets` passed: 141 library tests, 352 desktop tests (17 ignored), and the integration suites. Seven of the desktop tests are new:
+  - A toast replays its entrance only when it appears; text updates and a run of volume steps keep the same entrance, and a message during the fade-out is a new toast.
+  - Keyboard-started and reduced-motion toasts appear and go at once.
+  - `Presence` counts appearances by key: a menu at a new position is a new entrance, and a keyboard open has none.
+  - A notice fade is timed from its appearance, so a remount never replays it, and new words fade in again.
+  - A dialog fades out with its last contents, a reopen replaces the fading copy, and only its own timer ends the closing phase.
+  - Title-bar panels open from the top.
+  - The palette's online section has exactly one state for each mix of searching, results, unavailable sources, and errors.
+- **Captures:** the debug app ran against a throwaway profile, with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) and `~/Movies/flick-test/Flick Test 1080p.mp4`, at 1100×740, in the dark scheme. The screen was locked, so a temporary driver forced frames and called the real methods (see the stand-ins below). What was seen:
+  - The macOS library toast at the bottom center, beside the sidebar, and the player toast under the title bar.
+  - A card menu at the pointer.
+  - The Delete File dialog, from `request_delete_video`, and the window with nothing left after Cancel.
+  - The palette searching, with one "Searching online…" line, the spinner, and no "No matches"; nothing found, as one line; and failed, as a Try Again row with the reason.
+  - The error banner in view at the top of Settings, scrolled 700 px down.
+  - The Queue panel under the macOS title-bar buttons, the Info panel under the Windows-style buttons, 8 px from the edge, and Vercel's Speed panel above the control bar.
+  - The Vercel library toast and dialog.
+  - The drop target in the library, through GPUI's real `draggingEntered:` and `draggingUpdated:` on `GPUIWindow` with a stand-in `NSDraggingInfo`, and the window cleared after `draggingExited:`.
+- **Slow motion,** with the eight overlay durations in `motion.rs` multiplied by 20 temporarily and restored:
+  - The toast part-way faded in; after a text update 0.3 s later, it kept fading in rather than restarting.
+  - The toast fading out with its last words.
+  - A keyboard-started toast at full opacity immediately.
+  - The dialog rising and fading in, then fading out at rest after Cancel, then gone when its timer ended.
+  - The card menu fading in place, and gone at once after `close_menus`.
+  - The Queue panel arriving from the title-bar side.
+  - The update notice part-way faded in, then settled.
+  - With Reduce Motion on, at the same slowed durations: the panel and toast fully in at once, and the dialog gone at once after Cancel, with no fading copy.
+- **Driver stand-ins:**
+  - `show_status` and `show_status_for` for the toasts.
+  - `open_card_menu`, `close_menus`, and `handle(Control::Queue | Info | Speed)` for the menus and panels.
+  - `request_delete_video`, and the Cancel button's own two lines, for the dialog.
+  - `toggle_palette` and the palette field's `set_value` for the palette. The online states were set directly on `searching`, `search_results`, and `search_error`, with no network search.
+  - `self.error`, `self.update`, and `transfer_availability` set directly for the notices.
+  - `set_appearance` for style and motion, `open` for the clip, and `ScrollHandle::set_offset` for scrolling.
+  - The last-input flag set directly: `ptr` for pointer, `kbd` for keyboard.
+- **Not done:**
+  - Nobody clicked, dragged a real file, or typed. The captures show how each state looks, and still frames only show the motion part-way; nobody judged how it feels.
+  - The driver re-rendered every 100 ms, so the captures don't prove that the `FileDropEvent::Exited` refresh is needed. That reason comes from GPUI's source.
+  - The dialog's inert phase was checked in code and tests, not by clicking through it.
+  - No shipping (Xcode) build, and no Windows or Linux run. The Windows and Vercel styles were drawn on macOS.
+  - The transfer-delete dialog and the transfers-unavailable notice weren't captured.
+- **Seen in passing, not changed:** in the default icon set, `rotate-cw` is a "skip 10 seconds" glyph, so the shared `chrome_ui::spinner` (from the motion foundation) turns a "10" icon. PR #33 fixes it. The library search menu's searching-and-empty overlap is fixed in the round-1 fixes below.
+
+#### Round-1 council fixes
+
+Fixes for the round-1 council findings (GPT Sol, Claude Opus, and Gemini all blocked `2da528d`), on branch `t3/overlays-and-feedback`, with `runtime-shaders` (no full Xcode on this Mac). `main` had not moved since the branch point, `46548cf`.
+
+- **Static checks:** `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library tests, 362 desktop tests (17 ignored), and the integration suites. New or rewritten desktop tests:
+  - `overlays_ui`:
+    - A toast over the video has no entrance and only fades out. This replaces the old scroll-volume entrance test.
+    - A library toast fades in once across text updates.
+    - A toast reverses from its current opacity, and a keyboard-started one settles at once.
+    - A keyboard update settles a toast that is entering from the pointer.
+    - Reduced-motion toasts appear and go at once, even mid-fade.
+    - Each player panel is its own appearance: every `Menu` has its own key, and Info opened during Queue's entrance takes its own input.
+    - A dialog closed from the keyboard has no closing phase.
+    - Every dialog close is reported, so focus returns: pointer, keyboard, Reduce Motion, and a vanished transfer.
+    - Reduce Motion stops a dialog entering or fading out.
+    - Each pointer opening keys its own dialog entrance.
+    - A presence and a notice fade stop when Reduce Motion turns on.
+    - Modifier releases aren't key presses.
+  - `library_ui`:
+    - The search menu shows one online state at a time, never "No videos found" beside "Still searching…".
+    - A failed search submit ends searching and shows as failed in both the palette and the search menu.
+- **Captures:** the debug app ran with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) against a throwaway profile with the two `~/Movies/flick-test` clips, in the macOS style and dark scheme. The screen was locked, so a temporary driver forced frames. Overlay durations in `motion.rs` were multiplied by 20 for the run and restored. What was seen:
+  - **A dialog fading in place.** After a synthesized pointer move, `request_delete_video` opened Delete File. At 0.5 s it was part-way faded, and at 4 s it had settled. Its title and buttons were at the same y in every frame, with no rise.
+  - **The closing copy not taking Tab.** A synthesized `mouseDown:`/`mouseUp:` on Cancel closed the dialog through GPUI's real click path, and the copy faded out. Shift+Tab, sent with `Window::dispatch_keystroke` during the fade, moved focus to the library's last control, the 1080p card's Delete…, with its ring showing. Deferred dialogs register their tab stops last, so a copy with tab stops would have taken focus there instead. The driver's log confirmed focus was on that card control, not `library-delete-close` or `library-delete-confirm`.
+  - **A keyboard close.** After the Shift+Tab, `request_delete_video` showed the dialog at full opacity at 0.35 s, with no entrance. Escape removed it by 0.35 s, with no fading copy, and focus was back on the window.
+  - **A volume toast at full opacity.** On the paused 1080p clip, a pointer move and then `scroll_video` with a 30 px wheel delta showed "Volume 86%". The pill was pixel-identical at 0.3 s and 0.7 s, so it had no entrance (a slowed entrance would take 3.2 s).
+  - **An anchored panel after a resize.** `handle(Control::Queue)` opened Queue under the title-bar buttons at 1100×740. `window.resize` to 860×560 and to 1300×800 each showed it, 0.3 s later, with its right edge under the button group's right edge.
+  - **The capped pinned error.** A 40-file "dropped files could not be added" error on Home showed five lines with Dismiss in view, at 1100×740 and at 760×500, with the page right below it.
+- **Driver stand-ins:**
+  - The real methods: `request_delete_video`, `open`, `handle(Control::Play | Queue)`, `scroll_video`, and `show_page`.
+  - `self.error` set directly for the error.
+  - Pointer and keys as real input: synthesized `NSEvent`s sent to GPUI's view, and `Window::dispatch_keystroke`, so the keystroke interceptor and the window-level pointer listeners set the last-input flag themselves.
+- **Not done:**
+  - No person clicked, dragged, or typed. Still frames show the motion part-way; nobody judged how it feels.
+  - The drop target over an open Queue panel wasn't captured. That it hides there comes from the code and GPUI's hit testing: the panel occludes, so neither the probe nor the root is hovered.
+  - That a resized panel never shows at the old place for one frame comes from the code. Placement reads bounds measured in the same frame's prepaint; the captures only show the settled frame after each resize.
+  - The palette's failed-submit and spinner-delay states were checked in tests, not captured.
+  - The first app process exited during the Queue step, with no panic in its log and no crash report. Other agents on this Mac were running Flick at the same time. A relaunch from a renamed copy of the binary ran the same steps to the end.
+  - No shipping (Xcode) build, and no Windows or Linux run.
+- **Outside this PR's files:** `chrome_ui::inert_button` reads `button_frame`'s base style without changing `button_frame` (owned by #34). `motion.rs` (owned by #33) was changed only for the slowed run, and restored.
+
+#### Round-2 council fixes
+
+Fixes for the round-2 council findings on `aa748fe` (Gemini approved at 9/10; Claude Opus blocked at 8/10 and GPT Sol at 6.5/10), on branch `t3/overlays-and-feedback`, with `runtime-shaders` (no full Xcode on this Mac). `main` had not moved since `46548cf`.
+
+- **Static checks:** `cargo fmt --all -- --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --all-targets` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. New or rewritten desktop tests:
+  - `overlays_ui`:
+    - A keyboard click counts as the keyboard after the pointer moved: Space down, a pointer move, then a `ClickEvent::Keyboard`, and another move before the frame. A mouse click is the pointer, and a key press after a click wins.
+    - A dialog closing on its own leaves focus where the palette took it: focus on a dialog button, on the window, or nowhere returns to the window; focus on the palette's field stays there.
+    - A dialog reverses from its current opacity: a pointer close a third of the way into the entrance starts the fade-out from that opacity, and a reopen during the fade-out rises from where it got to.
+    - The error details start at the top for other words, and for the same error shown again after a dismissal. The same words keep their scroll position.
+    - The dialog tests from round 1, rewritten for opacity levels: the fading copy keeps its last contents and only its own timer ends it, a keyboard close has no closing phase, every close is reported, and Reduce Motion stops a dialog already moving.
+  - `palette_ui`: the search spinner waits, then stays its minimum. It schedules one wake for the end of the wait, appears then, stays `LOADING_MIN` when the results arrive a frame later, never shows for a fast answer, and starts over for each request.
+- **Captures:** the debug app ran with IINA's libmpv (`/private/tmp/iina-mpv.bIml/fw`) against a throwaway profile, in the Windows style and dark scheme, at 1100×740. The screen was locked, so GPUI drew only the frames the temporary driver forced. What was seen:
+  - **Info opened with I while the controls were hidden.** The 1080p clip played until the controls had hidden; the capture shows no title bar. With automatic frames off, the driver sent a real `keyDown:`/`keyUp:` for I to GPUI's view, forced exactly one frame, and captured it 300 ms later. That first frame already had the title bar at full opacity and the Info panel under its buttons (panel top at y 46, its right edge under the buttons' measured bounds, x 984–1100, y 4–40). The second forced frame, and one 0.6 s later, had the panel at the same place; only the video had moved on. The driver's log showed `controls_shown` set and the controls change marked at once in that first frame.
+  - **A dialog reversed mid-fade,** with `DIALOG_IN` and `DIALOG_OUT` multiplied by 40 for the run and restored. After a pointer move, `request_delete_video` opened Delete File for a symlinked library entry (which Flick refuses to trash, so only Close shows). The driver logged the drawn opacity, and the captures show the dialog part-faded at each step:
+    - It was entering at 0.41 when a synthesized `mouseDown:`/`mouseUp:` clicked Close.
+    - The closing copy was at 0.36 a frame later, and fell to 0.16.
+    - A pointer move and `request_delete_video` reopened it: 0.23 a frame later ("Checking this file…"), then 0.55, then 1.0.
+    - Escape then closed it at once, with no fading copy.
+- **Driver stand-ins:** `open` for the clip; `pointer_moved_at` set 10 s back so the controls hid on their own; `request_delete_video` for the dialog. Keys, pointer moves and clicks were synthesized `NSEvent`s sent to GPUI's view, so the keystroke interceptor, the window-level pointer listeners, and the buttons' click handlers all ran.
+- **Not done:**
+  - No person clicked or typed. Still frames show the motion part-way; nobody judged how it feels.
+  - Not captured, only checked in tests and code: the keyboard click after a pointer move, focus left with the command center after an async close, the closing transfer-delete list keeping its scroll offset, a replacement error starting at its first line, and the spinner's minimum.
+  - The GNOME style, where the jump was also reported, wasn't captured.
+  - No shipping (Xcode) build, and no Windows or Linux run. The Windows style was drawn on macOS.
+- **Outside this PR's files:**
+  - `player_ui.rs` (#33) changed in three places. `fade` returns the element unwrapped for the controls change a title-bar panel made, as it already does with Reduce Motion (one condition). The Speed button and `overlay_label_button` pass their click event to `Overlays::clicked`.
+  - The title bar's own show condition wasn't changed: `follow_overlays` shows the controls before the frame is built.
+  - `motion.rs` (#33) was changed only for the slowed run, and restored.
+
+#### Round-3 council fixes
+
+Round 3 on `b56e04a`: Claude Opus and Gemini approved at 9/10, and GPT Sol blocked at 7/10 on four races of one frame or less. Gemini also raised the first one below. These are fixed here, on branch `t3/overlays-and-feedback`, with `runtime-shaders`:
+- **The instant controls show.** The controls tick could show the controls with their normal fade between a title-bar panel's shortcut and the next frame, so the panel's buttons faded in under it. `set_controls_shown` now marks the change at once whenever it shows the controls for an open title-bar panel, whichever path calls it.
+- **A shortcut pressed while the pointer moves.** A pointer move between pressing I and the next frame made the panel animate. A key press now counts for the next frame like a keyboard click does, and only a pointer press undoes it.
+- **A palette timer that fires early** (Gemini). A frame woken slightly before the spinner's wait ended found that instant already scheduled and set no new timer, so the spinner waited for the next redraw. The timer now clears its own wake, so that frame schedules again. GPUI's Windows dispatcher can round a timer down; macOS and Linux don't fire early.
+
+Not changed:
+- **Results pushing the spinner out of view.** Results that arrive show at once and replace the wait, which is the intended order.
+- **A wheel delta not yet applied when a remote deletion closes the dialog.** This needs the deletion to finish inside the same frame as a scroll, and the copy is fading out anyway.
+
+Checks:
+- **Static checks:** `cargo fmt --all` made no changes. `cargo clippy --locked --all-targets -- -D warnings` passed with `--features runtime-shaders` and with `--no-default-features`.
+- **Tests:** `cargo test --locked --features runtime-shaders --package flick` passed: 141 library tests, 367 desktop tests (17 ignored), and the integration suites. The input-source test now also covers a key press followed by a pointer move before the frame, and the spinner test covers a timer that fires early.
+- **Not done:** no captures for this pass. Both races are one frame wide, and the change is covered by the test and by reading the code.
+
+### Shorter README with a dark macOS screenshot on 2026-11-29
+
+Requested by the user: show the new macOS look in dark mode and cut the README's text.
+- **The README:** cut from 181 lines to 67. It is now a tagline, links, six one-line features, install, build from source, a line of docs links, and the license. The shortcut table, platform status, and the 15-row docs table now live only in the linked documents.
+- **The screenshot:** `docs/screenshots/release/mac-dark-home.png` is the new hero image. The earlier `mac-home.png`, `windows-player.png`, and `gnome-home.png` stay, because the website builds its images from them.
+
+The capture:
+
+- **Build:** the `runtime-shaders` debug build of `main` at `d8c0df8`, which includes #23's Liquid Glass macOS style. It ran on the Mac mini with IINA's libmpv and an isolated profile: macOS style, dark scheme, update checks off.
+- **Films:** four Blender open movies from download.blender.org: Big Buck Bunny 640×360, Sintel 720p, Elephants Dream 480p, and Tears of Steel 720p. The Internet Archive copies came down at about 8 KB/s and were abandoned.
+- **Profile:** the library listed all four films. Sintel, Tears of Steel, and Elephants Dream had saved positions, and Big Buck Bunny was marked watched.
+- **What the capture shows:** the thumbnail worker made all four posters. Home showed Continue Watching with progress and time left, Recently Added, and the 720p and SD badges. The capture is at 1040×640, at 1×.
+- **How it was driven:** the screen was locked, so a temporary, uncommitted driver in `ui.rs` resized the window, switched pages, and forced frames. One capture right after a resize showed the previous layout stretched, so the final capture follows a page switch that forces a fresh layout.
+- **Not done:** no input was sent and nothing was played. The films and the profile were deleted afterward.
+
+### Shared motion foundation on 2026-11-29
+
+`apps/desktop/src/motion.rs` adds what the three motion batches (player, overlays, library states) build on, so they don't each make their own:
+- the easing curves `ease_out`, `ease_in_out`, and `ease`, from `cubic_bezier`
+- duration constants
+- `Fade`, which reverses from its current value instead of restarting at zero
+- `Shift`, a paint-only fade and slide that uses `window.with_element_offset` and leaves layout alone
+- the `enter` and `exit` helpers
+- `Delayed`, which waits before showing a loading state, keeps it up for a minimum time, and provides buffering hysteresis
+
+The discovery spinner moved to `chrome_ui::spinner` with an ID parameter, turning every 900 ms instead of 1000 ms. Nothing else uses the new code yet; a module-level `allow(dead_code)` says so, and the batches remove it.
+
+Tested on branch `t3/motion-foundation`, on top of `t3/monorepo-layout`:
+
+- `cargo fmt` passed, and clippy passed with `runtime-shaders` and with `--no-default-features`.
+- The desktop unit tests passed: 345, 17 ignored. Three of them are new:
+  - The curves start at 0, end at 1, rise steadily, and send NaN to 0. CSS `ease` at 0.5 is 0.8024.
+  - A `Fade` reversed halfway continues from its current value, ignores a retarget to the target it already has, and jumps under reduce motion.
+  - `Delayed` hides work shorter than 250 ms, shows longer work, and keeps it up for 400 ms.
+- **Not done:** `Shift`, `enter`, and `exit` haven't run in the app; no capture used them. The first batch to use them checks them in captures.
+
+### Workspace layout, step 1 of 2, on 2026-11-29
+
+Requested by the user: a monorepo layout now that the repository holds a website as well as the app. This step moves files and changes no code.
+- **The workspace:** the root `Cargo.toml` is now a Cargo workspace, with the version and shared metadata in `[workspace.package]` and the build profiles at the root.
+- **The app:** the `flick` package, with its `src/`, `tests/`, and interface icons, is now `apps/desktop/`.
+- **The website** is now `apps/website/`.
+- **Shared brand files:**
+  - `docs/brand/*.svg`, the fonts, and the macOS icon SVG are now in `packages/brand/`.
+  - The app compiles the fonts and the app icon from there.
+  - The website keeps committed copies of the brand files. `npm run sync-brand` refreshes them, and `npm run check-brand` compares them, so it still deploys from its own folder.
+- **Version readers:** `knope.toml`, `scripts/package-macos.sh`, its test, and the release workflows read the version from `[workspace.package]`. CI's path filters follow the new folders.
+
+Tested on branch `t3/monorepo-layout` from `85fd42c`, on the Mac mini:
+
+- **Rust checks**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - Both test runs passed with the same counts as before the move: 141 library unit tests, 342 desktop unit tests, 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests.
+- **Knope 0.24.0:** `knope --validate` passed. `prepare-release --dry-run` with a throwaway patch changeset would set `Cargo.toml` and the `flick` entry in `Cargo.lock` to 0.1.2.
+- **Packaging script**
+  - `scripts/package-macos.sh --dry-run` reads version 0.1.1 and plans `cargo build --locked --release --package flick`.
+  - `packaging/macos/test-package-script.sh` failed 3 checks before this change: two because it expected `Flick-0.1.0-arm64.dmg` after the 0.1.1 release, and "embedded prefix strings are reported". It now reads the version from `Cargo.toml` and fails only that third check. That check also fails on `4aeb860`, before the release, so it predates this change. CI doesn't run this test.
+- **Website:** `npm run check-brand` reports the website's copies identical to `packages/brand`. The website wasn't rebuilt or deployed from its new folder.
+- **Lint:** ShellCheck 0.11.0 and actionlint 1.7.12 passed on the changed scripts and workflows.
+
+### GPUI versions of the UI skills on 2026-11-29
+
+Requested by the user: port Emil Kowalski's UI skills to Rust and GPUI for Flick's animation and state work. Six project skills were added to `.claude/skills/`:
+- **`gpui-motion`:** from `animate`, `choreograph`, `animation-performance`, and `emil-design-eng`.
+- **`gpui-review-motion`:** from `review-animations` and its standards.
+- **`gpui-states`:** new, built on Emil's rules and the state bugs the council found.
+- **`flick-break-ui`:** from `break-ui` and its catalog.
+- **`flick-ui-check`:** the capture harness from earlier sessions.
+- **`learn-taste`:** copied unchanged.
+
+They are Markdown for agents and change nothing in the build.
+
+Checks:
+
+- **GPUI claims checked against `gpui-0.2.2` source:**
+  - **`elements/animation.rs`:** the start time is kept in element state keyed by the element ID. A one-shot animation stops requesting frames when it finishes. A `debug_assert!` requires eased values within `0..=1`. The built-in easings are the ones listed.
+  - **`window.rs`:**
+    - `request_animation_frame` notifies the current view.
+    - `with_element_offset` exists and is used during prepaint.
+    - Opacity multiplies down the tree and is applied to shadows.
+  - **`img.rs`:** `LOADING_DELAY` is 200 ms, and `with_loading` and `with_fallback` work as described.
+  - **`div.rs`:** `TOOLTIP_SHOW_DELAY` is 500 ms, and `.hover()`, `.active()`, and `.focus()` have no transitions.
+  - **`view.rs`:** `AnyView::cached` exists.
+  - **`styled.rs`:** `truncate`, `line_clamp`, `whitespace_nowrap`, and `flex_shrink_0` exist; there is no `min_w_0`.
+- **Flick claims checked against the source:**
+  - `t.reduce_motion` in `theme.rs`
+  - `FADE` (180 ms) and `STATUS_TIMEOUT` (1.5 s) in `ui.rs`
+  - the `Root view rendered` trace
+  - `cx.observe(&flick, …)` in `pip_ui.rs`
+  - `library_file_unavailable` showing "Unavailable"
+  - the lowercase `appearance.style` names
+- **`cubic_bezier`** in `gpui-motion` compiled with Rust 1.99.0 and matched CSS reference points: `ease` at 0.5 gives 0.8024, and the strong ease-out gives 0.966. The strong ease-in-out increased steadily over 10,001 samples.
+- **Not checked:**
+  - The `Fade`, closing-phase, and offset-element snippets haven't been compiled in Flick. They are patterns for the first animation change, which must add them to `motion.rs` with tests.
+  - The driver and fixture-server snippets in `flick-ui-check` come from the update notice checks above. In `flick-ui-check` they are written out generically and weren't run again in that form.
+
+### Update notice on 2026-11-29
+
+Requested by the user after 0.1.0 shipped: a "new version available" notice in the app, with a Download button. Before this change, Flick never looked for releases.
+
+Tested on branch `t3/update-banner` from `53ef82b`, on the Mac mini (macOS 27.2).
+
+- **What it does:**
+  - `src/updates.rs` runs a worker thread that asks `api.github.com/repos/MohtashamMurshid/flick/releases/latest` at launch and every 12 hours.
+  - It reports a release only when its tag is a higher `major.minor.patch` than the build. It skips drafts and pre-releases, and accepts only `http` and `https` links.
+  - On Apple silicon Macs it picks the `Flick-macOS-arm64.dmg` asset.
+  - The library shows a notice with **Download**, **What's New**, and a close button that saves the version as `updates.dismissed`. The notice appears on every library page, including the first-run Home.
+  - **Settings → Updates → Check for updates** saves `updates.check`, defaults to on, and shows the running version.
+- **Rust checks.**
+  - `cargo fmt --all -- --check` passed.
+  - `cargo clippy --locked --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --no-default-features --all-targets -- -D warnings` passed.
+  - The `runtime-shaders` test run passed: 141 library unit tests (1 ignored), 342 desktop unit tests (17 ignored), 18 HLS, 8 pairing, 23 server, 7 transfer-route, and 9 transfer tests. The `--no-default-features` run passed the same library and integration tests.
+  - The new tests:
+    - five in `updates::tests`: version comparison; reading a newer release and this platform's file; ignoring the same or older versions, drafts, pre-releases, and non-web links; and a loopback server answering 200, 200 with an older version, 404, and 403
+    - `store::tests::update_checks_default_on_and_keep_a_dismissed_version`
+- **Rendered UI.** The `runtime-shaders` debug build ran with IINA's libmpv, a temporary profile holding the two test clips, and `FLICK_UPDATE_URL` pointing at a loopback server that returned a made-up `v0.2.0` listing. The screen was locked, so a temporary, uncommitted driver in `ui.rs` forced frames and called the same methods the buttons and switch call. Captures showed:
+  - "Flick 0.2.0 is available. You have 0.1.0." on Home, with Download, What's New, and the close button, at 1100×740.
+  - The same notice at the 760×500 minimum window, with the text wrapping to two lines and nothing overflowing.
+  - The new **Updates** section at the end of Settings, with its switch on.
+- **Dismiss and the switch.** The driver dismissed the notice, turned checks off, then on again. After each step `settings.json` held:
+  - `{"check":true,"dismissed":"0.2.0"}` after the dismissal
+  - `{"check":false,"dismissed":"0.2.0"}` with checks off
+  - `{"check":true,"dismissed":"0.2.0"}` with checks back on
+
+  Turning checks on started a new check, which found 0.2.0 again, and the notice stayed hidden.
+- **The first loopback server misled the test.** It was an `nc` loop that answered before reading the request, so reqwest reported "Canceled" and no update arrived. The first dismissal therefore ran with no notice on screen. The rerun above used a small server that reads the request first.
+- **GitHub itself.** One launch without `FLICK_UPDATE_URL` asked GitHub and got `403 Forbidden`, because this machine's unauthenticated API quota was used up (`x-ratelimit-remaining: 0`, mostly from the website's builds). Flick logged "Could not check for a newer Flick", showed nothing, and would try again 12 hours later. A successful answer from the real API was not observed. `checks_a_loopback_server` covers 200, 404, and 403 answers.
+- **Not done:**
+  - Nobody clicked Download or What's New. Both call GPUI's `open_url` with the release's links.
+  - Light mode, other styles, Windows, and Linux were not captured. The notice is the shared `notice()` used by the other library notices.
+  - No shipping build was made.
+
 ### Remove Everything from Library on 2026-11-28
 
 A very large library made Flick slow on Akira. Settings → Library now has "Remove All…" (also "Remove Everything from Library…" in the command palette). After a confirmation it removes every library video and folder; files stay on disk. `Settings::forget_library` then drops removal markers without a torrent identity, so the settings file shrinks with the library, and keeps torrent markers so a download does not add its file back. Batch removal now filters the thumbnail queue and the poster queue once (`Thumbnails::cancel_many`) instead of once per video, which was quadratic in the number of removed videos.
@@ -97,7 +972,7 @@ Tested the `keeperxy/flick` BufferButler bridge changes (based on upstream `0ded
 - **Not performed:**
   - No shipping Metal shader build or signed `.app` bundle was built on `mac2d2` (lacks Xcode Metal Toolchain).
   - No interactive desktop GUI playback session was run on `mac2d2` or Akira (deployment and interactive playback on Akira deferred per user instruction).
-### Search menu, delete dialog, and Downloads rows on 2026-11-28
+
 ### CI runs only when the build changes on 2026-11-29
 
 Requested by the user: stop spending CI time on builds that nothing changed, cache better, and build releases only when releasing.

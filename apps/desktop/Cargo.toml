@@ -1,0 +1,79 @@
+[package]
+name = "flick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A desktop video player with a built-in library, torrent streaming, and link downloads, built with Rust, GPUI, and libmpv"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["video-player", "mpv", "gpui", "bittorrent", "desktop"]
+categories = ["multimedia::video", "gui"]
+publish = false
+default-run = "flick"
+
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:gpui",
+    "dep:image",
+    "dep:notify",
+    "dep:trash",
+    "dep:windows",
+    "dep:windows-core",
+    "dep:raw-window-handle",
+    "dep:objc2",
+    "dep:block2",
+    "dep:zbus",
+]
+# Compile GPUI's Metal shaders at run time, for type-checking and tests on a Mac without full Xcode. Not for shipping builds.
+runtime-shaders = ["gpui/runtime_shaders"]
+
+[[bin]]
+name = "flick"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+flick-core.workspace = true
+flick-fetch.workspace = true
+flick-remote.workspace = true
+flick-torrent.workspace = true
+anyhow.workspace = true
+directories.workspace = true
+fs2.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+libloading.workspace = true
+librqbit.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
+gpui = { version = "=0.2.2", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+notify = { version = "=8.2.0", optional = true }
+trash = { version = "=5.2.9", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Float on Top, and media keys and Now Playing through MediaPlayer.framework.
+objc2 = { version = "0.6", optional = true }
+block2 = { version = "0.6", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# MPRIS media controls and the screensaver inhibitor on the session bus.
+zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.61.3", optional = true, features = ["Foundation", "Media", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+windows-core = { version = "=0.61.2", optional = true }
+
+[dev-dependencies]
+axum.workspace = true
+tempfile.workspace = true

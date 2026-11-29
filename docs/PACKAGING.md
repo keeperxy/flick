@@ -59,7 +59,7 @@ Exactly one complete notarization set, or none, must be present. Partial or conf
 
 ## What the script does
 
-1. Runs `cargo build --locked --release` unless `--skip-build` is given.
+1. Runs `cargo build --locked --release --package flick` unless `--skip-build` is given.
 2. Copies `target/release/flick` to `Contents/MacOS/flick`.
 3. Starting from libmpv and the executable, reads `LC_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, `LC_REEXPORT_DYLIB`, and `LC_RPATH` with `otool -l`. It resolves absolute, `@rpath/`, and `@loader_path/` install names and copies every library outside `/usr/lib` and `/System` into `Contents/Frameworks`. Each file is named after its install name, such as `libavcodec.61.dylib` and `libmpv.2.dylib`. Framework binaries, such as Python's from VapourSynth, get a `.dylib` suffix. The copies are flat: two different libraries with the same name stop the script.
 4. Rewrites install names with `install_name_tool`. Each library's id becomes `@rpath/NAME`, and each dependency on a bundled library becomes `@loader_path/NAME`, so no rpath is needed. Rpaths outside the OS are deleted. The executable links nothing outside the OS today; if it ever does, those references become `@executable_path/../Frameworks/NAME`. `dylibbundler` is not used.
@@ -74,9 +74,9 @@ Exactly one complete notarization set, or none, must be present. Partial or conf
 
 ### How Flick finds the bundled libmpv
 
-`library_candidates()` in `src/playback.rs` tries, in order: the bare names `libmpv.2.dylib`, `libmpv.1.dylib`, and `libmpv.dylib`; the same names beside the executable; `../Frameworks/` from the executable; and finally `/opt/homebrew/lib` and `/usr/local/lib`. `FLICK_MPV_LIBRARY` replaces the whole list.
+`library_candidates()` in `apps/desktop/src/playback.rs` tries, in order: the bare names `libmpv.2.dylib`, `libmpv.1.dylib`, and `libmpv.dylib`; the same names beside the executable; `../Frameworks/` from the executable; and finally `/opt/homebrew/lib` and `/usr/local/lib`. `FLICK_MPV_LIBRARY` replaces the whole list.
 
-Apple documents that the hardened runtime makes dyld ignore `DYLD_*` variables. dyld is also expected to restrict a bare-name `dlopen` to the fallback directory `/usr/lib` in such a process. If so, the bundled copy is found before the Homebrew paths. That restriction comes from dyld's handling of restricted processes, not from Apple's documentation, and it has not been observed for Flick. On an Intel Mac with Homebrew mpv in `/usr/local/lib`, a process without the hardened runtime could load that copy first. With a Developer ID signature, library validation would reject Homebrew's ad-hoc-signed copy, and the loader would move on. `src/playback.rs` was not changed. Listing `../Frameworks` first on macOS would remove the ambiguity; that is a small follow-up. CI proves the bundled copy loads by hiding Homebrew's libraries before running the smoke test.
+Apple documents that the hardened runtime makes dyld ignore `DYLD_*` variables. dyld is also expected to restrict a bare-name `dlopen` to the fallback directory `/usr/lib` in such a process. If so, the bundled copy is found before the Homebrew paths. That restriction comes from dyld's handling of restricted processes, not from Apple's documentation, and it has not been observed for Flick. On an Intel Mac with Homebrew mpv in `/usr/local/lib`, a process without the hardened runtime could load that copy first. With a Developer ID signature, library validation would reject Homebrew's ad-hoc-signed copy, and the loader would move on. `apps/desktop/src/playback.rs` was not changed. Listing `../Frameworks` first on macOS would remove the ambiguity; that is a small follow-up. CI proves the bundled copy loads by hiding Homebrew's libraries before running the smoke test.
 
 ### Minimum macOS and architecture
 
@@ -107,9 +107,9 @@ Every binary is signed with the hardened runtime, which notarization requires. T
 
 ## Document types
 
-`Info.plist` declares Flick as an alternate viewer for every video type that `src/library.rs` accepts and for `.torrent` files. Types with system identifiers use `LSItemContentTypes`. MKV, WebM, FLV, OGV, VOB, and the MPEG transport streams also have an extension list, because some macOS versions lack identifiers for them. The rank is `Alternate`, so Flick appears under Open With without taking over existing defaults.
+`Info.plist` declares Flick as an alternate viewer for every video type that `crates/flick-core/src/library.rs` accepts and for `.torrent` files. Types with system identifiers use `LSItemContentTypes`. MKV, WebM, FLV, OGV, VOB, and the MPEG transport streams also have an extension list, because some macOS versions lack identifiers for them. The rank is `Alternate`, so Flick appears under Open With without taking over existing defaults.
 
-Flick does not yet handle macOS's open-documents event. GPUI 0.2.2 delivers it through `App::on_open_urls`, which `src/main.rs` does not register. Choosing Flick in Open With therefore launches it without opening the file. Paths given on the command line work. Handling this requires a change in `src/main.rs`.
+Flick does not yet handle macOS's open-documents event. GPUI 0.2.2 delivers it through `App::on_open_urls`, which `apps/desktop/src/main.rs` does not register. Choosing Flick in Open With therefore launches it without opening the file. Paths given on the command line work. Handling this requires a change in `apps/desktop/src/main.rs`.
 
 ## Licenses and what the bundle ships
 
@@ -163,7 +163,7 @@ With a Developer ID later, set the `MACOS_*` secrets below. CI and the release w
 
 `.github/workflows/release.yml` packages each release the same way, from the merged release pull request, and attaches the DMG to the GitHub release. [Releasing](RELEASING.md) describes it.
 
-The `macos-package` job in `.github/workflows/package-macos.yml` runs on `macos-latest`. It takes about 11 minutes, most of it the release build, so it runs only for pull requests and merges that change the packaging (`scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `src/playback.rs`, `src/smoke.rs`, or the workflow), and when started by hand from the Actions tab:
+The `macos-package` job in `.github/workflows/package-macos.yml` runs on `macos-latest`. It takes about 11 minutes, most of it the release build, so it runs only for pull requests and merges that change the packaging (`scripts/package-macos.sh`, `scripts/make-test-video.sh`, `packaging/macos/`, `apps/desktop/src/playback.rs`, `apps/desktop/src/smoke.rs`, or the workflow), and when started by hand from the Actions tab:
 
 1. Installs mpv, FFmpeg, and ShellCheck with Homebrew. It lints the scripts, checks them with macOS's `/bin/bash` 3.2, and runs a dry run.
 2. Packages ad hoc with `/bin/bash`. It runs `--verify`, `codesign --verify --deep --strict`, and an `otool -L` check for Homebrew paths, then prints the entitlements, Info.plist, Frameworks, and license manifest.
@@ -196,6 +196,6 @@ bash packaging/macos/test-package-script.sh
 
 - `scripts/package-macos.sh`: the packaging script.
 - `packaging/macos/Flick.entitlements`, `packaging/macos/Flick-adhoc.entitlements`: hardened-runtime entitlements, explained above.
-- `packaging/macos/Flick-icon.svg`: the app icon, a firefly whose body is a play button, drawn for Flick. `Flick-icon-1024.png` is rendered from it with `rsvg-convert -w 1024 -h 1024` (librsvg 2.62.1). Re-render after editing the SVG.
+- `packages/brand/flick-macos-icon.svg`: the app icon, a firefly whose body is a play button, drawn for Flick. `Flick-icon-1024.png` is rendered from it with `rsvg-convert -w 1024 -h 1024` (librsvg 2.62.1). Re-render after editing the SVG.
 - `packaging/macos/test-package-script.sh`: the stand-in test described above.
 - `scripts/install-macos.sh`: installs the latest release DMG without the quarantine prompt, described in [Distributing without a Developer ID](#distributing-without-a-developer-id).
