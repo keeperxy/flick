@@ -1,7 +1,7 @@
 //! Playback view: the video surface with style-specific overlay controls.
 
 use super::{
-    chrome_ui::{notice, thumbnail, traffic_light_space},
+    chrome_ui::{flat_placeholder, notice, thumbnail},
     *,
 };
 use crate::player_prefs::{ControlsChoice, EQ_BANDS, EQ_PRESETS};
@@ -488,14 +488,14 @@ impl Flick {
         let bar = match t.style {
             Style::Mac => bar
                 .px_3()
-                .child(div().w(px(traffic_light_space())))
+                .child(div().w(px(self.traffic_light_space())))
                 .when_some(controls, |d, c| d.child(div().mr_2().child(c)))
                 .child(centered_title(FontWeight::SEMIBOLD))
                 .child(back)
                 .child(div().flex_1())
                 .child(keys),
             Style::Windows => bar
-                .pl(px(8. + traffic_light_space()))
+                .pl(px(8. + self.traffic_light_space()))
                 .child(back)
                 .child(
                     div()
@@ -510,7 +510,7 @@ impl Flick {
                 .when_some(controls, |d, c| d.child(c)),
             Style::Gnome => bar
                 .px_1p5()
-                .pl(px(6. + traffic_light_space()))
+                .pl(px(6. + self.traffic_light_space()))
                 .child(back)
                 .child(centered_title(FontWeight::BOLD))
                 .child(div().flex_1())
@@ -523,7 +523,7 @@ impl Flick {
                     Style::Vercel | Style::PostHog => "/",
                     _ => "›",
                 };
-                bar.pl(px(8. + traffic_light_space()))
+                bar.pl(px(8. + self.traffic_light_space()))
                     .pr_2()
                     .child(back)
                     .child(
@@ -1016,6 +1016,23 @@ impl Flick {
             cx,
         );
         let video = self.bar_button("video", "sliders", "Video adjustments", Control::Video, cx);
+        // Saves the frame as the Screenshot shortcut does, unless Settings ›
+        // Screenshots hides it.
+        let screenshot = self.store.data.player.screenshot_button.then(|| {
+            let binding = self.store.data.shortcuts.binding(Shortcut::Screenshot);
+            let tip = if binding.is_empty() {
+                "Save a screenshot".to_owned()
+            } else {
+                format!("Save a screenshot ({})", crate::shortcuts::display(binding))
+            };
+            self.bar_button(
+                "screenshot",
+                "camera",
+                tip,
+                Control::Shortcut(Shortcut::Screenshot),
+                cx,
+            )
+        });
         let pip = self.bar_button(
             "pip",
             "picture-in-picture",
@@ -1066,7 +1083,11 @@ impl Flick {
                                         .w(px(192.))
                                         .gap_1()
                                         .child(mute)
-                                        .child(self.volume_slider(72., cx)),
+                                        .child(self.volume_slider(72., cx))
+                                        // The right column is full at the
+                                        // smallest window, so the camera
+                                        // sits after the volume.
+                                        .when_some(screenshot, |d, b| d.child(b.ml_2())),
                                 )
                                 .child(
                                     h_flex()
@@ -1131,7 +1152,9 @@ impl Flick {
                                     .gap_3()
                                     .child(match self.path.as_deref() {
                                         Some(path) => self.poster(path, &title, 44., 44., 4., cx),
-                                        None => thumbnail(&title, 44., 44., 4.),
+                                        None => {
+                                            thumbnail(&title, 44., 44., 4., flat_placeholder(t))
+                                        }
                                     })
                                     .child(
                                         v_flex()
@@ -1166,6 +1189,7 @@ impl Flick {
                                     .child(self.speed_button(cx))
                                     .child(tracks)
                                     .child(video)
+                                    .when_some(screenshot, |d, b| d.child(b))
                                     .child(pip)
                                     .child(mute)
                                     .child(self.volume_slider(88., cx))
@@ -1198,6 +1222,7 @@ impl Flick {
                 .child(self.volume_slider(72., cx))
                 .child(tracks)
                 .child(video)
+                .when_some(screenshot, |d, b| d.child(b))
                 .child(pip)
                 .child(full)
                 .into_any_element(),
@@ -1236,6 +1261,7 @@ impl Flick {
                         .child(self.volume_slider(64., cx))
                         .child(tracks)
                         .child(video)
+                        .when_some(screenshot, |d, b| d.child(b))
                         .child(pip)
                         .child(full),
                 )
@@ -1283,6 +1309,7 @@ impl Flick {
                                 .child(self.speed_button(cx))
                                 .child(tracks)
                                 .child(video)
+                                .when_some(screenshot, |d, b| d.child(b))
                                 .child(pip)
                                 .child(mute)
                                 .child(self.volume_slider(64., cx))
@@ -1325,6 +1352,7 @@ impl Flick {
                         .child(self.volume_slider(56., cx))
                         .child(tracks)
                         .child(video)
+                        .when_some(screenshot, |d, b| d.child(b))
                         .child(pip)
                         .child(full),
                 )
@@ -1362,6 +1390,7 @@ impl Flick {
                         .child(self.speed_button(cx))
                         .child(tracks)
                         .child(video)
+                        .when_some(screenshot, |d, b| d.child(b))
                         .child(pip)
                         .child(mute)
                         .child(self.volume_slider(64., cx))

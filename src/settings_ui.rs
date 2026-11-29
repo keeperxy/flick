@@ -320,7 +320,7 @@ impl Flick {
                 div()
                     .mt_5()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Company Design Systems"),
+                    .child(t.case("Company Design Systems")),
             )
             .child(
                 div()
@@ -815,6 +815,12 @@ impl Flick {
             cx,
             |this, _, cx| this.set_player(|p| p.screenshot_subtitles = !p.screenshot_subtitles, cx),
         );
+        let button = self.switch(
+            "screenshot-button",
+            player.screenshot_button,
+            cx,
+            |this, _, cx| this.set_player(|p| p.screenshot_button = !p.screenshot_button, cx),
+        );
         let folder = player
             .screenshot_folder
             .clone()
@@ -847,6 +853,14 @@ impl Flick {
             .child(group(
                 &t,
                 vec![
+                    row(
+                        &t,
+                        Some("camera"),
+                        "Show screenshot button",
+                        Some("A camera button in the player controls saves the frame".into()),
+                        button,
+                    )
+                    .into_any_element(),
                     row(&t, Some("camera"), "Format", None, format).into_any_element(),
                     row(&t, Some("captions"), "Include subtitles", None, subtitles)
                         .into_any_element(),
@@ -1926,7 +1940,7 @@ impl Flick {
                                     .child(div().size(px(6.)).rounded_full().bg(t.on_accent))
                             }),
                     )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(label)),
+                    .child(div().font_weight(FontWeight::MEDIUM).child(t.case(label))),
             )
             .child(
                 div()
