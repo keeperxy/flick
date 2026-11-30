@@ -1086,6 +1086,13 @@ impl BufferButlerClient {
         Some(sequence)
     }
 
+    /// Whether this path already has a bridge session, including during an engine handover.
+    pub fn is_tracking(&self, path: &Path) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| Path::new(&current.path) == path)
+    }
+
     /// Called when Flick finishes loading a local file.
     pub fn on_file_loaded(&mut self, path: &Path, state: &PlaybackState<'_>) {
         self.refresh_config(true);
@@ -1402,7 +1409,7 @@ impl BufferButlerClient {
         Some(segment.marker.end)
     }
 
-    /// Records a confirmed libmpv skip seek and reports it to BufferButler.
+    /// Records a confirmed skip seek and reports it to BufferButler.
     pub fn confirm_skip(
         &mut self,
         generation: u64,
