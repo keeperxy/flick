@@ -26,6 +26,160 @@ Merged upstream's VLC feature parity changes into fork revision `8793dcb49fe7`. 
 - **Earlier test attempts:** Fixed the fork seek test initializer after `missing field native`, and removed two unregistered localization calls after the catalog coverage test reported missing keys. The upstream file-streaming test stalled on an Akira LAN address and also exceeded a 12-second timeout in isolation. Its generated fixture now exercises the HTTP range and address mapping on loopback with a bounded request. The runtime server retains its upstream interface binding.
 - **Merge checks:** `git diff --cached --check upstream/main` passed. The check against the fork parent flagged upstream whitespace in `apps/android/gradlew.bat`, `docs/PACKAGING.md`, and the vendored macOS shaders. These three files match the upstream commit. The resulting `Cargo.lock` also matches upstream.
 - **Interactive desktop playback:** Not run. No app bundle was built, signed, installed, or launched in this task.
+### README screenshot shows the translucent sidebar on 2026-12-02
+
+Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
+- **Build:** the `runtime-shaders` debug build, on the Mac mini, with IINA's libmpv and an isolated profile: macOS style, dark scheme, update checks off. A temporary, uncommitted driver in `ui.rs` resized the window to 1040×640, switched to All Videos and back to Home with `show_page` to force a fresh layout, and forced frames. The screen was locked, so the window was never active. The driver also made Flick draw its active look (`window_active`), which is what shows the glass, because an inactive window's sidebar is solid.
+- **Films:** the same four Blender open movies as the previous README picture, from download.blender.org: Sintel, Tears of Steel 720p, Elephants Dream 480p, and Big Buck Bunny 640×360. Sintel, Tears of Steel, and Elephants Dream had saved positions, and Big Buck Bunny was marked watched. The thumbnail worker made the posters.
+- **Backdrop:** a borderless window just below Flick's, painted with a dark abstract gradient (navy to plum, with teal, coral, violet, magenta, and blue glows). The picture is the window server's composite of Flick's window and that backdrop (`CGWindowListCreateImage`), with a 48 px margin: 1136×736 at 1×. The blur in the sidebar is macOS's real blur of that window, not of a real desktop or wallpaper.
+- **Not done:** no input was sent, nothing was played, and no Retina capture was made. The driver was removed (`git diff` shows no `SHOT` lines).
+
+### Release 0.1.3 retried after a stale Cargo.lock on 2026-12-02
+
+The first 0.1.3 release run (Actions run 46691470543) failed in both macOS jobs at `cargo build --locked`: "cannot update the lock file". The release pull request had bumped `Cargo.toml` to 0.1.3, but `Cargo.lock` still listed `flick-cast`, `flick-control`, `flick-network`, and `flick-tags` at 0.1.2, because `knope.toml` names only the crates whose lock entries it bumps, and those four were added after it was written. Nothing was tagged or published. The release pull request's own builds would have caught it, but they waited for a maintainer's approval and the pull request was merged without them.
+- **Fix:** the four lock entries are at 0.1.3 and the four crates are in `knope.toml`'s `versioned_files`. `scripts/check-knope-crates.sh` fails when a workspace crate is missing there, and CI's Linux crates job runs it.
+- **Checked on the Mac mini:** the script failed on main before the fix, naming exactly those four crates, and passed after it. `cargo metadata --locked` failed on main and passed after the fix.
+
+### macOS sidebar shows the desktop through it on 2026-11-30
+
+Requested by the user: the macOS style's sidebar didn't look like Liquid Glass. The approved plan was to show the blurred desktop through the sidebar, as Finder does, and keep everything else opaque.
+
+What changed, in the macOS style only:
+- **Window:** in the library, on macOS, the window uses GPUI's `WindowBackgroundAppearance::Blurred`, set each frame from `Theme::backdrop`. The player, onboarding, Reduce transparency, high contrast, and every other style keep `Opaque`. Windows and Linux are never touched. The picture-in-picture window is unchanged.
+- **Blur:** GPUI's blur view uses the selection material, which has no backdrop layer on macOS 27.2, so it would not blur. `window_ext::set_backdrop` gives it the sidebar material instead. GPUI strips every fill, the desktop tint, and the saturation from that material's layers, leaving its 30 pt blur, kept active.
+- **Sidebar:** Flick paints `SidebarMaterial::tint` over the blur: `#2c2c2c` at 81% in dark mode and `#e7e7e7` at 90% in light mode. This one color gives exactly the material's result over a black and over a white desktop. The material itself is measured (below), and the tint stays within 1.4% (dark) and 3.6% (light) of it between those ends. While the window is inactive the sidebar is solid (`#282828`, `#f3f3f3`), as an inactive Finder window's is.
+- **Sidebar colors:** text, headings, and icons over the glass are moved only as far as WCAG AA needs over the tint on any desktop from black to white. Light mode: headings `#4e4e51`, icons `#0066d6`. Dark mode: headings `#dadadd`, icons `#70b7ff`. The text color is unchanged.
+- **Reduce transparency:** read through `NSWorkspace.accessibilityDisplayShouldReduceTransparency` on the main thread at launch and whenever the window becomes active.
+- **Toolbar:** no hairline (high contrast keeps it). Once a page has scrolled, it fades out under the toolbar over 20 pt. Virtual lists (All Videos, Shows, History, episodes) fade under the controls above them, from the page color.
+- **Cards:** no Remove and Delete… buttons. A glass "…" button over the poster's top-right corner opens the existing card menu. It shows on hover, on keyboard focus of the card or the button, and while that card's menu is open. While it shows, the resolution badge under it fades out. List rows show a "…" at their end in the same way. It is one Tab stop, in the slot the Vercel and Cloudflare More buttons use. Right-click, Shift+F10, and the Menu key still open the menu. The button drops its tooltip while its menu is open, so the tooltip doesn't cover Play.
+
+Tested on branch `t3/macos-glass-sidebar` from `774560c` (release 0.1.2), on the Mac mini, which runs macOS 27.2 with its screen locked.
+
+**Measuring the real thing**
+- A temporary AppKit program, not committed, was built with the Command Line Tools' `swiftc`. It drew a source-list sidebar in an `NSSplitViewController` sidebar item, and behind-window `NSVisualEffectView`s, over a borderless backdrop window.
+- Screen captures could not measure translucency here (see Captures), so the layers of the views were read directly, in light and dark mode:
+  - **Sidebar material (`.sidebar`), active:**
+    - a backdrop layer: `gaussianBlur` with radius 30, `colorSaturate` 2.4 in dark mode and 2.2 in light, `windowServerAware=1`
+    - fill: `#282828` at 80% (dark), `#f6f6f6` at 84% (light)
+    - tone: `#242424` in a lighten blend (dark), `#e9e9e9` in a darken blend (light)
+    - a 5% desktop tint
+  - **Sidebar material, inactive:** an opaque `#282828` (dark) or `#f0f0f0` (light) fill with a 5–10% desktop tint.
+  - **macOS 27.2's own split-view sidebar is not that material.** It is an `NSGlassEffectView` whose backdrop has `windowServerAware=0`, over the window's own background: an opaque `#1e1e1e` with a 5% desktop tint. So AppKit's split-view sidebar on 27.2 tints with the wallpaper but does not show the desktop. Flick follows the sidebar material, which AppKit still provides and which shows the desktop.
+- Flick's own window was then read the same way through the temporary driver. With the change, GPUI's view holds the sidebar material with only `sdrNormalize` and `gaussianBlur` left on its backdrop (`windowServerAware=true`), and no fills. With Reduce transparency on, and in the player, the window is opaque and has no blur view.
+
+**Backend and unit checks**
+- `cargo fmt --all -- --check` passed.
+- `cargo clippy --locked --workspace --features runtime-shaders --all-targets -- -D warnings` and `cargo clippy --locked --workspace --no-default-features --all-targets -- -D warnings` passed.
+- `cargo test --locked --features runtime-shaders --workspace` passed:
+  - 420 desktop unit tests (18 ignored), 5 of them new
+  - 7 core, 51 fetch (1 ignored), 62 remote, and 21 torrent library tests
+  - 18 HLS (1 ignored), 8 pairing, 23 server (1 ignored), 7 transfer-route, and 9 transfer tests
+- New tests:
+  - `mac_style_shows_the_desktop_through_its_sidebar`: the macOS style on macOS chooses the blurred background and a translucent sidebar tint. Off macOS, and in every other style, the window stays opaque and the sidebar keeps its usual colors.
+  - `glass_falls_back_to_the_opaque_sidebar`: the player and onboarding, Reduce transparency, high contrast, and an inactive window all get the opaque sidebar.
+  - `sidebar_material_follows_its_measured_layers`: the material's arithmetic reproduces the measured layers. The tint matches it over black and white and stays within the stated bounds for all 256 grays.
+  - `glass_sidebar_meets_wcag_aa_over_black_and_white_desktops`: with every accent, in light and dark, text and headings reach 4.5:1 and icons 3:1 over the tint on a black desktop, a white one, and all 256 grays between, and over the inactive solid sidebar. Plain rows and the current or hovered row are both covered.
+  - `mac_card_actions_appear_without_moving_anything`: macOS uses the hover-revealed More button and the other styles keep theirs. Revealing it changes only opacity in the element's style. The poster's button is absolutely positioned, outside the card's layout. Focus and an open menu reveal it.
+  - The existing focus tests pass unchanged, including `tab_moves_through_a_more_button_as_one_action` and `stable_focus_ids_follow_paths_and_scope_actions_to_the_section`.
+
+**Desktop build:** `cargo build --locked --features runtime-shaders --bin flick` (debug, runtime shaders, not a shipping build). The "before" build was the same configuration of `774560c`, in a temporary worktree.
+
+**Captures:** throwaway profiles, IINA's libmpv from `/private/tmp/iina-mpv.bIml/fw`, `FLICK_AUDIO=null`, 1100×720 windows at 1× (the Mac mini's display is not Retina). The library was six generated 30 s, 1280×720 clips from ffmpeg's `mandelbrot`, `gradients`, `life`, `testsrc2`, `cellauto`, and `smptehdbars` sources, with three in Continue Watching and one watched.
+- **What a capture can show here:**
+  - `screencapture -l`, with or without `-o`: the blur is a flat gray. The reference window's active sidebar material was the same `#494847` over a black and over a white backdrop window, and Flick's glass sidebar captured as `#474747`.
+  - A capture of the whole display shows only the lock screen.
+  - `CGWindowListCreateImage` of Flick's window and the windows below it shows the window server's real blur of what is behind. With a borderless gradient window (with a white block) placed just below Flick, the sidebar showed it blurred and tinted. Every "after" composite was taken this way, over that gradient, with the "before" captures taken the same way for comparison.
+  - So the composites show the real window-server blur of a known window, not of a real desktop. They do not show desktop wallpaper, other apps, saturation as Finder has it (GPUI strips it), or how it looks on a Retina screen.
+  - The MacBook Pro was tried as asked: `screencapture -x` over ssh failed with "could not create image from display", so nothing ran or was captured there, and no privacy settings were changed.
+- **Driver:** a temporary, uncommitted driver in `ui.rs` and `shot_driver.rs` forced frames every 300 ms and stood in for input:
+  - `show_page` for sidebar clicks, `window.resize` for window size, and `set_appearance` for the scheme, contrast, and style settings.
+  - Reduce transparency: the driver set `SystemPreferences::reduce_transparency` and reapplied the theme, as the activation observer does after reading AppKit. The system setting itself was not changed.
+  - Active window: the locked screen keeps every window inactive, so the driver overrode Flick's `window_active` for the "active" captures. The window server's blur was active either way.
+  - Pointer: real `mouseMoved:`, `mouseDown:`, and `mouseUp:` NSEvents sent to GPUI's view, outside entity updates, ran GPUI's real hover and click handlers. Right-clicks were CoreGraphics events with button 1 (`rightMouseDown:`), since `mouseEventWithType:` events always report button 0.
+  - Keys: Tab, Return, Escape, and Page Down were real `keyDown:` NSEvents. `focuscard` focused a card's focus handle in place of tabbing to it, and `focus page-scroll` focused the page for Page Down.
+  - `toggle_palette` stood in for ⌘K, and `open` for clicking a card.
+- **Seen in the captures (macOS style):**
+  - Home and All Videos, before and after, light and dark. After: the gradient shows blurred through the sidebar, including a white block under it. Posters, the page, and the toolbar are unchanged and opaque. The toolbar has no line, and cards have no buttons under them.
+  - **Hover:** the poster dims with the play button, the glass "…" appears top right, and the resolution badge fades out. Nothing moved compared with the capture at rest.
+  - Clicking "…" opens the card menu, Play first, with no tooltip over it. Only that card's "…" stays shown, even though the same video is also in Recently Added.
+  - **Right-click** on another card opens its menu at the pointer and reveals that card's "…".
+  - **Keyboard:** a focused card shows its ring and its "…". Tab moves to "…", with a ring and the "More Actions" tooltip. Return opens the menu with Play focused.
+  - **Scrolled Home**, light and dark: the section title fades out under the toolbar.
+  - **Reduce transparency:** an opaque sidebar with the usual colors. The window was opaque, with no blur view.
+  - **High contrast:** an opaque sidebar, and the toolbar line is back.
+  - **Inactive window:** a solid sidebar.
+  - **The player:** opaque. The window was opaque, with no blur view.
+  - **List layout:** the hovered row shows "…" before its play icon.
+  - **Wrong-backdrop check:** the palette, the delete dialog, and the welcome screen are opaque. Tooltips, menus, and toasts use the opaque popover fill, as before. The palette's and dialogs' dimming still covers the sidebar, which now dims the glass.
+  - **760×500 minimum:** nothing overflows.
+- **Other styles:** Windows, GNOME, Cloudflare, Vercel, Linear, and PostHog were captured at rest on Home and All Videos, in light and dark, with the "before" and "after" builds. All 24 pairs were pixel-identical, with every profile using the same poster files.
+  - A control run of the same build twice, with posters made anew each time, differed in up to 232 pixels inside posters. That is why the posters were shared.
+
+**Not done**
+- Nobody saw it on a real desktop or an unlocked screen, and no real pointer, keyboard, or System Settings change was used. The blur was seen only in composites over a generated window, at 1×.
+- The MacBook Pro could not be captured over ssh.
+- No shipping (Xcode-shader) build, and nothing was built or run for Windows or Linux here. CI's Rust job lints, tests, and builds on Linux, Windows, and macOS.
+- Shows, History, Downloads, Settings, and the onboarding flow were not captured in the new style. Motion was not checked; the hover reveal and the scroll fade have no animation.
+
+**Rebased onto main at 0e07bed on 2026-12-02**, after 220 commits, for the 0.1.3 release:
+- Conflicts were joined, not dropped: main's accessibility nodes (the toolbar group, the page and list scroll areas, the More button's label) wrap the PR's toolbar fill and scroll edges, and main's translated strings (`tr("More Actions")`, the episode title's `trf`) replace the PR's English ones. The More button now opens its menu from the accessible click, so screen readers can open it, and its label stays when its tooltip is hidden. The window background keeps main's uncovered native picture in the player and the PR's clear background behind the sidebar. Main's Music song rows pass their own id to the card menu.
+- CodeRabbit's note: after an arrow key scrolls a video list, GPUI applies the scroll while laying out the next frame, after the view drew its scroll edge from the old offset. The key handler now asks for one more render on the frame after, so the edge follows the jump. Not seen on screen.
+- On the Mac mini (`runtime-shaders`): `cargo clippy --locked -p flick --features runtime-shaders --all-targets -- -D warnings` passed; `cargo test --locked -p flick --features runtime-shaders` passed, 650 tests and 66 ignored. Backend and unit tests only: the rebased build was not captured or run interactively.
+
+### Website offers each platform its own download on 2026-12-02
+
+Release 0.1.3 adds an Intel Mac DMG, a Windows zip, and a Linux `.deb` and tarball, and the site still said there was no Windows installer and no Linux package. Rebased onto main at 0e07bed with the cleanup below.
+- **What changed:** `summarizeRelease` reads `Flick-macOS-x86_64.dmg`, `Flick-Windows-x86_64.zip`, and `Flick-Linux-amd64.deb` from the release when they are there (the Intel build may fail without holding back a release). The hero's button downloads the file for the visitor's platform, and Download shows Windows and Linux buttons and the Intel DMG link. Without a file, each platform keeps its build-from-source text. The badge reads "Flick X.Y.Z is out". The browser cache key moved to v3, so no visitor keeps a cached release without the new files.
+- **Checked:** `npm ci` and `npm run build` in `apps/website` passed. `heroAction` was run under Node (bundled with esbuild) for Mac, Intel Mac, Windows, Linux, and mobile, with a release that has every file, one with only the Apple silicon DMG, and a cached release without the new field: each gave the right file, label, and note, or building from source. `astro check` is not installed, so the types were not checked.
+- **Not done:** the Download section with the new files was not seen in a browser before 0.1.3 existed; it is built from GitHub's latest release at deploy time.
+
+### Website leads to the download on 2026-11-30
+
+Requested by the user, from six notes on the live page and a follow-up asking to cut the copy that tells a visitor nothing. Only `apps/website/` and this entry changed. Nothing here touches the app, so no Rust tests, desktop builds, or playback were run.
+- **Hero:**
+  - The badge is 12.5 px text and 28 px tall, down from 15 px and 36 px.
+  - The headline is 42 px at 1280 px wide, down from 64 px, and 34 px on phones, still in two tones.
+  - One line, "A free, open-source video player for your library, torrents, and links.", replaces the paragraph, the license line, and the `curl` box.
+  - The main button downloads the latest release's DMG, with "vX.Y.Z · Apple silicon · size" under it and an "All platforms" link beside it.
+  - The picture is the 0.1.2 Home capture in the macOS style, dark mode, at 1100×720.
+- **Player:** the 27 chips and 8 shortcut cards are now four groups of four items, with the 0.1.2 player capture (Media information open) beside them.
+- **Download:** it's now the last section. Under the platform cards is one sentence, the `curl` line marked Recommended, and two closed disclosures: the four Open Anyway steps, and the checksum.
+- **Copy cut elsewhere:**
+  - The section paragraphs are gone, and Docs lost its second title line.
+  - Features went from nine cards to six, each a sentence or two, worded from the README.
+  - The facts strip swaps hardware decoding for "Free and open source".
+  - "Star on GitHub" is no longer an orange button, so the download is the only one.
+  - The film credits moved to the footer.
+- **Page length:** 7,140 to 6,153 px at 1280 px wide, and 11,799 to 8,365 px at 390 px.
+
+Tested on branch `t3/website-cleanup` from `774560c`, on the Mac mini, with Node 24.21:
+
+- **Website build:** `npm ci` and `GITHUB_TOKEN=$(gh auth token) npm run build` passed. The token appears nowhere in `dist/`, and the output has no inline scripts or `style` attributes. TypeScript 5.9.3 strict passed on `src/lib/*.ts`, `src/scripts/*.ts`, and `src/consts.ts`.
+- **Release link:** the build saw v0.1.2, published during this work. The hero button's `href` is `https://github.com/MohtashamMurshid/flick/releases/download/v0.1.2/Flick-macOS-arm64.dmg`, which answered 302 and then 200 with 41,824,734 bytes.
+- **Rendering:** Playwright drove Chromium's headless shell (build 1255) at device scale 2 against the local build. It captured 1280×800 and 390×844 in light and dark, before and after, plus a 390-wide window on a Mac. None scrolled sideways, and the screenshots were read by eye.
+- **Hero button by platform:**
+  - The browser's own macOS (Apple silicon) user agent got Download for Mac.
+  - An iPhone user agent got View on GitHub.
+  - A Windows user agent got Build from source, with "No Windows installer yet".
+  - A Mac user agent set by Playwright got the Intel Mac case, because Playwright then reports an x86 CPU in `navigator.userAgentData`. The same browser without the override reports `arm`.
+- **GitHub states, mocked:**
+  - A newer release (v0.2.0) moved the button, its line, and the badge to v0.2.0.
+  - A 404, or a release without the DMG, switched the button to Build from source.
+  - A 403 kept the built v0.1.2 link.
+  - The real API also returned 403 after this Mac used up its hourly quota, and the page kept the built link.
+- **Other states:**
+  - With JavaScript off, the button is still the v0.1.2 DMG link.
+  - With Reduce Motion, no element has a transition or animation, and scrolling isn't smooth.
+  - Tab reaches the hero button, which shows a 2 px outline.
+  - Both disclosures open and read correctly in light, dark, and at phone width.
+  - The 404 page keeps its large headline.
+
+Not done:
+
+- Nothing was checked in Safari, Firefox, on a real phone, or with a screen reader.
+- The DMG wasn't downloaded through a browser from the page.
+- The Intel Mac case was only seen through Playwright's x86 report, not on an Intel Mac.
+- The page was deployed only as a Vercel preview, not to production.
 
 ### MPEG-2 and interlaced H.264 decoded by Flick on AVFoundation, and libmpv's automatic deinterlacing, on 2026-12-01
 
