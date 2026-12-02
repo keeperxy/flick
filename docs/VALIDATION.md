@@ -6,6 +6,15 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Fork merge of upstream `93d9a2026a73` on 2026-12-02
+
+Merged upstream into fork revision `2fc4bd2ecb99`. Window release and app quit now share `prepare_quit()`, which sends BufferButler's final checkpoint before dropping the player and registering its worker for the shutdown wait. The fork's confirmed-seek unit test uses a workerless proxy. Both validation histories are preserved in order, disregarding existing trailing whitespace differences.
+
+- **Backend and unit tests:** `PATH=/opt/homebrew/opt/rustup/bin:$PATH FLICK_AUDIO=null cargo test --locked --all-targets` passed on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0) across 24 targets, with 953 passed, 0 failed, and 70 ignored. This includes 660 desktop unit tests, the playback shutdown regression, 12 BufferButler loopback tests, and 9 transfer integration tests using generated files and explicit local peers.
+- **Desktop build:** `PATH=/opt/homebrew/opt/rustup/bin:$PATH cargo build --locked --release --package flick` passed with the default Metal shaders. `file target/release/flick` identified an arm64 Mach-O executable. Both Cargo commands reported the existing future-incompatibility warnings for `block 0.1.6` and `proc-macro-error2 2.0.1`.
+- **Merge checks:** `git diff --cached --check` passed against both parents.
+- **Interactive desktop playback:** Not run.
+
 ### Fork merge of upstream `0e07bedcc5a5` on 2026-12-01
 
 Merged the interlaced playback follow-up into fork revision `61c1a5dcba46`. AVFoundation and the software video decoder share the seek completion signal while BufferButler continues to receive the actual seek outcome. Verified on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0, Xcode Metal Toolchain).
@@ -26,6 +35,26 @@ Merged upstream's VLC feature parity changes into fork revision `8793dcb49fe7`. 
 - **Earlier test attempts:** Fixed the fork seek test initializer after `missing field native`, and removed two unregistered localization calls after the catalog coverage test reported missing keys. The upstream file-streaming test stalled on an Akira LAN address and also exceeded a 12-second timeout in isolation. Its generated fixture now exercises the HTTP range and address mapping on loopback with a bounded request. The runtime server retains its upstream interface binding.
 - **Merge checks:** `git diff --cached --check upstream/main` passed. The check against the fork parent flagged upstream whitespace in `apps/android/gradlew.bat`, `docs/PACKAGING.md`, and the vendored macOS shaders. These three files match the upstream commit. The resulting `Cargo.lock` also matches upstream.
 - **Interactive desktop playback:** Not run. No app bundle was built, signed, installed, or launched in this task.
+
+### Fedora RPM on 2026-12-01
+
+- On Fedora 44, DNF rejected the published v0.1.3 `.deb`. The tarball failed to start because `libxkbcommon-x11.so.0` was missing.
+- `scripts/package-fedora.sh` built the locked release profile and produced `flick-0.1.3-1.fc44.x86_64.rpm` on Fedora 44. `desktop-file-validate` and the staged RPM's checksum passed.
+- On clean Fedora 44 and 45 x86_64 containers, `dnf install` resolved the system libraries. `rpm -V` passed, the launcher and icon were installed, and `flick --probe-disc-libraries` loaded libdvdnav and libbluray. `flick --smoke-test` decoded and sought in generated VP9 and H.264 clips with software rendering. `dnf remove` removed the executable, launcher, and icon.
+- On Fedora 44 x86_64 with Rust 1.99.0, `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed (929 tests passed, 58 ignored). ShellCheck passed for both Linux packaging scripts, and actionlint passed for the changed workflows.
+- On Fedora 44, `gio launch` opened a local WebM through the installed desktop entry. Flick advertised the `flick` Wayland app ID and submitted its first video frame under headless Weston with Mesa software graphics. Playback on a physical GPU and audible output remain to be checked.
+- On Fedora 44 with GNOME 50, the old PNG in `hicolor/1024x1024/apps` resolved to a generic icon. GTK resolved the installed SVG from `hicolor/scalable/apps` at 24, 32, 64, 96, 128, and 256 pixels. The GNOME search result and dock displayed Flick's icon. The desktop entry's `StartupWMClass` matches the window class on X11.
+- On Ubuntu 26.04, `scripts/package-linux.sh` built the tarball and `.deb`. The packaged tarball and the installed `.deb` played the generated H.264 fixture. The installed desktop entry passed `desktop-file-validate` and used the shared SVG.
+- A release RPM built with the Linux portal fix completed first-time setup from GNOME search at 1280×800. The native file picker opened a generated VP9/Opus clip with a space in its name. Playback sent audio to virtual PipeWire, and keyboard pause, seek, and fullscreen worked. The setup and opened video persisted. The same RPM passed DNF install and removal and both codec smoke tests on Fedora 45 with weak dependencies disabled for installation. [Linux portal fix](https://github.com/MohtashamMurshid/flick/pull/45)
+
+### Playback shutdown waits for the renderer
+
+- **Rust checks:** on Fedora 44 x86_64 with Rust 1.99.0, `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed. The suite reported 930 passed, 0 failed, and 58 ignored.
+- **Regression check:** the isolated shutdown test returned early with the old behavior, where the player control thread was detached. The test holds that thread open after dropping the proxy and checks that `services::finish_shutdown()` returns only after it finishes.
+- **Desktop build:** `cargo build --locked --bin flick` passed on Fedora 44 x86_64 with the pinned Rust 1.99.0 toolchain.
+- **Wayland playback:** ran that build on Fedora 45 x86_64 with headless Sway, Mesa 26.2.7 software rendering, and libmpv 0.41.0. Flick presented moving frames from a generated MKV through its Wayland/EGL video path. Closing the window or pressing Ctrl+Q during playback saved the resume position and exited with status 0. Closing the main window also closed picture-in-picture. A separate window close while a loopback HTTP server held a response open exited with status 0.
+- **Original machine:** the reporter's equivalent fix passed 930 tests and closed with active playback and with a blocked local HTTP response on KDE Plasma Wayland. A separate simulated HTTP interruption resumed at the interrupted byte. The trigger for the original crash is unconfirmed, and the crash remains unreproduced.
+
 ### README screenshot shows the translucent sidebar on 2026-12-02
 
 Requested by the user: the README's picture should show the new glass look from #38. `docs/screenshots/release/mac-dark-home.png` was captured again from `main` at `c19e4df`.
@@ -39,6 +68,12 @@ Requested by the user: the README's picture should show the new glass look from 
 The first 0.1.3 release run (Actions run 46691470543) failed in both macOS jobs at `cargo build --locked`: "cannot update the lock file". The release pull request had bumped `Cargo.toml` to 0.1.3, but `Cargo.lock` still listed `flick-cast`, `flick-control`, `flick-network`, and `flick-tags` at 0.1.2, because `knope.toml` names only the crates whose lock entries it bumps, and those four were added after it was written. Nothing was tagged or published. The release pull request's own builds would have caught it, but they waited for a maintainer's approval and the pull request was merged without them.
 - **Fix:** the four lock entries are at 0.1.3 and the four crates are in `knope.toml`'s `versioned_files`. `scripts/check-knope-crates.sh` fails when a workspace crate is missing there, and CI's Linux crates job runs it.
 - **Checked on the Mac mini:** the script failed on main before the fix, naming exactly those four crates, and passed after it. `cargo metadata --locked` failed on main and passed after the fix.
+
+### Linux desktop color scheme on 2026-12-01
+
+- On Fedora 44 with the GNOME desktop portal, opening Flick with the system set to dark mode reproduced a `RefCell already borrowed` panic during the first appearance notification. The same backtrace occurred on Wayland in GNOME 50 and in the X11 backend under Xvfb with the same portal session.
+- The rebuilt desktop app opened to first-time setup in both backends. Changing GNOME's `org.gnome.desktop.interface color-scheme` from `prefer-dark` to `prefer-light` updated the window and kept it open. Switching back to dark on Wayland also updated the window. The session used Mesa software graphics.
+- `cargo fmt --all -- --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed on Fedora 44 with Rust 1.99.0 (929 passed, 58 ignored).
 
 ### macOS sidebar shows the desktop through it on 2026-11-30
 
@@ -3786,6 +3821,16 @@ sudo apt-get install --no-install-recommends -y \
 This enables GPUI's default X11 and Wayland backends. A desktop session, usable Vulkan driver, fonts, an audio device, and a compatible libmpv shared library are additional runtime requirements. On Ubuntu 24.04, `sudo apt-get install libmpv2 ffmpeg` supplies the media runtime and fixture generator; package names may differ on other distributions. The full Zed development package list also includes editor dependencies that this player does not need.
 
 Xvfb can provide a display for a smoke test, but does not by itself supply GPU support. A virtual machine may require Mesa's software Vulkan driver (`mesa-vulkan-drivers`) and installed fonts (`fonts-dejavu-core`). A software-rendered smoke test cannot validate real GPU performance or audible output.
+
+Install the desktop build dependencies and libmpv on Fedora 44 or newer.
+
+```sh
+sudo dnf install gcc gcc-c++ make clang cmake pkgconf-pkg-config \
+  fontconfig-devel wayland-devel libxcb-devel libX11-devel libxkbcommon-x11-devel \
+  openssl-devel mpv-libs
+```
+
+To build the RPM, install `rpm-build` and `desktop-file-utils`, then run `scripts/package-fedora.sh`. The RPM is written to `target/package-fedora/` by default.
 
 ### macOS
 
