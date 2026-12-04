@@ -70,9 +70,9 @@ use chrome_ui::{h_flex, v_flex};
 use flick_remote::protocol::Quality;
 use gpui::{
     AnyWindowHandle, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
-    ExternalPaths, FocusHandle, Focusable, KeyDownEvent, MouseButton, ObjectFit, PathPromptOptions,
-    Pixels, RenderImage, SharedString, Stateful, Window, canvas, div, img, prelude::*, px,
-    relative, rgb, rgba, transparent_black,
+    ExternalPaths, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, MouseButton, ObjectFit,
+    PathPromptOptions, Pixels, RenderImage, SharedString, Stateful, Window, canvas, div, img,
+    prelude::*, px, relative, rgb, rgba, transparent_black,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -581,6 +581,10 @@ pub struct Flick {
     status: Option<(SharedString, Instant)>,
     /// How long [`Self::status`] stays.
     status_for: Duration,
+    /// [`Self::status`] only repeats what screen readers hear another way:
+    /// the volume or mute, spoken once it settles (see `announce`), or the
+    /// value of the slider they just moved.
+    quiet_status: bool,
     /// Automatic quality for the playing remote video; None for local
     /// files, servers that cannot transcode, or with the server's switch off.
     auto_quality: Option<crate::remote_quality::AutoQuality>,
@@ -588,6 +592,12 @@ pub struct Flick {
     remote_audio: RemoteAudio,
     /// The speed before shuttling faster, restored by shuttle-pause.
     shuttle_base: Option<f64>,
+    /// Holding play/pause or the video to play at 2×; see `player_input`.
+    speed_hold: crate::player_input::SpeedHold,
+    /// The "2×" pill's opacity: there at once, fading out when let go.
+    speed_hold_fade: crate::motion::Fade,
+    /// Seeks by the arrow keys that build on each other.
+    seek_run: crate::player_input::SeekRun,
     /// Picture adjustments for the playing video.
     video_adjust: crate::video_adjust::VideoAdjust,
     /// The subtitle file's frame rate, libmpv's `sub-fps`; 0 is the video's.
@@ -920,6 +930,9 @@ impl Flick {
             // The glass sidebar is solid while the window is inactive.
             cx.notify();
             if !window.is_window_active() {
+                // The held key or button comes up in another window, if at
+                // all, so a hold ends here.
+                this.interrupt_speed_hold(cx);
                 return;
             }
             let reduce = crate::theme::system_reduce_transparency();
@@ -1056,9 +1069,13 @@ impl Flick {
             capturing: None,
             status: None,
             status_for: STATUS_TIMEOUT,
+            quiet_status: false,
             auto_quality: None,
             remote_audio: RemoteAudio::default(),
             shuttle_base: None,
+            speed_hold: Default::default(),
+            speed_hold_fade: crate::motion::Fade::at(0.),
+            seek_run: Default::default(),
             video_adjust: Default::default(),
             sub_fps: 0.,
             sub_sync: (None, None),
@@ -1604,7 +1621,8 @@ impl Flick {
             let mut s = player.snapshot();
             self.store.data.volume = s.volume;
             self.store.data.muted = s.muted;
-            self.store.data.speed = s.speed;
+            // A hold's 2× is never remembered as the speed to start at.
+            self.store.data.speed = self.speed_hold.remembered(s.speed);
             if let Some(playing) = self.cast.session.state.playback() {
                 s.position = playing.position;
                 s.duration = playing.duration;
@@ -2443,6 +2461,9 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.refresh_recent_menu(cx);
+        // Another file plays at the speed from before any hold.
+        self.interrupt_speed_hold(cx);
+        self.seek_run.reset();
         self.leave_cast(false);
         self.thumbnails.idle_close();
         self.poster_requests.clear();
@@ -2543,6 +2564,8 @@ impl Flick {
         let leaving_player = self.view == View::Player;
         self.bb_before_source_change();
         self.open_generation = self.open_generation.wrapping_add(1);
+        self.interrupt_speed_hold(cx);
+        self.seek_run.reset();
         let stopped = self.player.as_ref().map(|player| player.stop_and_release());
         self.set_source(None);
         self.native_resume = None;
@@ -3415,7 +3438,12 @@ impl Flick {
             let max = self.playback_volume_limit();
             let volume = (self.snapshot.volume + f64::from(units)).clamp(0., max);
             self.property("volume", &volume.to_string(), cx);
-            self.show_status(trf("Volume {0}%", &[&format_args!("{:.0}", volume)]));
+            if !self.cast_ignores_volume() {
+                self.show_volume_status(crate::player_input::volume_message(
+                    volume,
+                    self.snapshot.muted,
+                ));
+            }
         }
     }
 
@@ -3783,6 +3811,13 @@ impl Flick {
         {
             self.status = None;
             cx.notify();
+        }
+        // A hold lasts only while its video plays here; a reload, casting,
+        // or the library ends it even if nothing else did.
+        if self.speed_hold.holding()
+            && (self.view != View::Player || !self.file_loaded || self.cast_holds_player())
+        {
+            self.interrupt_speed_hold(cx);
         }
         let shown = self.controls_wanted();
         if shown != self.controls_shown {
@@ -4174,6 +4209,9 @@ impl Flick {
     }
 
     fn command(&mut self, args: &[&str], cx: &mut Context<Self>) {
+        if moves_playback(args) {
+            self.seek_run.reset();
+        }
         if self.quitting || self.cast_command(args, cx) {
             return;
         }
@@ -4298,6 +4336,7 @@ impl Flick {
         }
         match control {
             Control::Library => {
+                self.interrupt_speed_hold(cx);
                 self.open_generation = self.open_generation.wrapping_add(1);
                 self.pending_open = None;
                 self.back_started = Some(Instant::now());
@@ -4375,12 +4414,39 @@ impl Flick {
                     Control::SeekBy(delta) => delta,
                     _ => step,
                 };
-                let target = seek_target(self.snapshot.position, delta, self.snapshot.duration);
+                // Quick presses build on where the last one was going, since
+                // libmpv reports the new position only once a seek lands.
+                // Taken out while seeking: `command` ends a run for any
+                // other seek, but this one goes on.
+                let mut run = std::mem::take(&mut self.seek_run);
+                let step = run.step(
+                    self.snapshot.position,
+                    delta,
+                    self.snapshot.duration,
+                    Instant::now(),
+                );
                 let flags = self.store.data.player.seek_flags();
-                self.command(&["seek", &target.to_string(), flags], cx);
-                self.bb_user_seek(target);
+                self.command(&["seek", &step.target.to_string(), flags], cx);
+                self.seek_run = run;
+                self.bb_user_seek(step.target);
+                self.show_status(format!(
+                    "{} · {}",
+                    crate::player_input::seek_total_label(step.total),
+                    format_time(step.target)
+                ));
             }
-            Control::Mute => self.command(&["cycle", "mute"], cx),
+            Control::Mute => {
+                // Set rather than cycled, so quick presses see their own
+                // result and the message matches what plays.
+                let muted = !self.snapshot.muted;
+                self.property("mute", if muted { "yes" } else { "no" }, cx);
+                if !self.cast_ignores_volume() {
+                    self.show_volume_status(crate::player_input::mute_message(
+                        self.snapshot.volume,
+                        muted,
+                    ));
+                }
+            }
             Control::Quieter | Control::Louder => {
                 let delta = if matches!(control, Control::Quieter) {
                     -5.
@@ -4390,13 +4456,18 @@ impl Flick {
                 let max = self.playback_volume_limit();
                 let volume = (self.snapshot.volume + delta).clamp(0., max);
                 self.property("volume", &volume.to_string(), cx);
-                if volume > 100. {
-                    self.show_status(trf("Volume {0}%", &[&format_args!("{:.0}", volume)]));
+                // Every step shows the level, whether or not the controls are.
+                if !self.cast_ignores_volume() {
+                    self.show_volume_status(crate::player_input::volume_message(
+                        volume,
+                        self.snapshot.muted,
+                    ));
                 }
             }
             Control::SetSpeed(speed) => {
                 let speed = speed.clamp(crate::store::MIN_SPEED, crate::store::MAX_SPEED);
                 self.shuttle_base = None;
+                self.speed_chosen(cx);
                 self.property("speed", &speed.to_string(), cx);
                 self.show_status(format!("{speed}×"));
             }
@@ -4734,6 +4805,15 @@ impl Flick {
     fn show_status_for(&mut self, text: impl Into<SharedString>, duration: Duration) {
         self.status = Some((text.into(), Instant::now()));
         self.status_for = duration;
+        self.quiet_status = false;
+    }
+
+    /// The volume or mute message, shown for every step. Screen readers
+    /// hear the level once it settles instead (see `announce`), so this
+    /// toast isn't spoken as well.
+    fn show_volume_status(&mut self, text: String) {
+        self.show_status(text);
+        self.quiet_status = true;
     }
 
     /// Speaks what changed on screen, while a screen reader listens. True
@@ -4748,6 +4828,7 @@ impl Flick {
             paused: self.snapshot.paused,
             volume: (!self.snapshot.muted).then(|| self.snapshot.volume.round().max(0.) as u32),
             status: self.status.as_ref().map(|(text, _)| text.to_string()),
+            quiet_status: self.quiet_status,
             error: self.error.clone(),
         };
         let said = self.announcer.changes(shown);
@@ -4989,11 +5070,15 @@ impl Flick {
                 if self.snapshot.paused || self.snapshot.eof {
                     self.handle(Control::Play, window, cx);
                 } else {
-                    let base = *self.shuttle_base.get_or_insert(self.snapshot.speed);
+                    // During a hold, what shuttle-pause comes back to is the
+                    // speed from before it.
+                    let before = self.speed_hold.remembered(self.snapshot.speed);
+                    let base = *self.shuttle_base.get_or_insert(before);
                     let next = SHUTTLE_SPEEDS
                         .into_iter()
                         .find(|speed| *speed > self.snapshot.speed.max(base) + 0.01)
                         .unwrap_or(SHUTTLE_SPEEDS[SHUTTLE_SPEEDS.len() - 1]);
+                    self.speed_chosen(cx);
                     self.property("speed", &next.to_string(), cx);
                     self.show_status(format!("{next}×"));
                 }
@@ -5009,6 +5094,7 @@ impl Flick {
                     if (next - base).abs() < 0.01 {
                         self.shuttle_base = None;
                     }
+                    self.speed_chosen(cx);
                     self.property("speed", &next.to_string(), cx);
                     self.show_status(format!("{next}×"));
                 }
@@ -5016,6 +5102,7 @@ impl Flick {
             },
             Shortcut::ShuttlePause => {
                 if let Some(base) = self.shuttle_base.take() {
+                    self.speed_chosen(cx);
                     self.property("speed", &base.to_string(), cx);
                 }
                 self.handle(Control::Play, window, cx);
@@ -5353,6 +5440,12 @@ impl Flick {
             cx.notify();
             return;
         }
+        // A held play/pause key repeats. The press or hold it started owns
+        // the repeats, which neither wake the controls nor do anything else.
+        if event.is_held && self.speed_hold.holds_key(key) {
+            cx.stop_propagation();
+            return;
+        }
         if self.view == View::Player {
             // A key press shows hidden controls at once, with no fade.
             self.wake_controls(true, cx);
@@ -5460,6 +5553,23 @@ impl Flick {
             }
             return;
         }
+        if shortcut == Some(Shortcut::PlayPause) {
+            // Holding it must not flicker between playing and paused.
+            if event.is_held {
+                cx.stop_propagation();
+                return;
+            }
+            // While a video plays, a tap pauses on release, so holding the
+            // key can play at 2× instead. ⌘ (or Super) combinations act at
+            // once: macOS may never send their key-up.
+            if !modifiers.platform
+                && self.speed_hold_allowed()
+                && self.press_speed_hold(crate::player_input::HoldInput::Key(key.to_owned()), cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+        }
         let control = if command && key == "l" {
             Some(Control::Subtitle)
         } else if let Some(fraction) = crate::shortcuts::percent_key(&binding) {
@@ -5486,12 +5596,22 @@ impl Flick {
         }
     }
 
+    /// A key let go: the end of a play/pause tap or hold.
+    fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let release = self.speed_hold.release_key(&event.keystroke.key);
+        if release != crate::player_input::Release::Nothing {
+            cx.stop_propagation();
+            self.finish_speed_hold(release, window, cx);
+        }
+    }
+
     fn seek_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let bounds = self.timeline.get();
         if self.snapshot.duration > 0. && bounds.size.width > px(0.) {
             let ratio = f32::from(x - bounds.origin.x) / f32::from(bounds.size.width);
             let target = ratio.clamp(0., 1.) as f64 * self.snapshot.duration;
             self.scrub_target = Some(target);
+            self.seek_run.reset();
             if self.cast_holds_player() {
                 self.snapshot.position = target;
             } else if let Some(player) = &self.player {
@@ -5632,6 +5752,7 @@ impl Flick {
         let pre_skip_position = self.snapshot.position;
         match player.seek_confirmed(target, true) {
             Ok(reply) => {
+                self.seek_run.reset();
                 self.pending_bb_skip = Some(PendingBufferButlerSkip {
                     generation,
                     kind,
@@ -5731,6 +5852,23 @@ fn with_bb_state<R>(
         chapters: &chapters,
     };
     f(&state)
+}
+
+/// Whether an mpv command moves playback elsewhere, so a run of arrow seeks
+/// must not build on its old target.
+fn moves_playback(args: &[&str]) -> bool {
+    match args {
+        [name, ..]
+            if matches!(
+                *name,
+                "seek" | "revert-seek" | "frame-step" | "frame-back-step"
+            ) =>
+        {
+            true
+        }
+        ["add" | "set" | "cycle", "chapter", ..] => true,
+        _ => false,
+    }
 }
 
 /// Admission follows the viewport, so quota eviction of offscreen posters cannot
@@ -6044,6 +6182,7 @@ impl Render for Flick {
             .text_size(t.font(t.text_size))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(Self::key_up))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
