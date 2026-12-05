@@ -6,6 +6,15 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### AVFoundation probe for fragmented MP4s with dropped fragments on 2026-12-05
+
+A downloaded fragmented MP4 (`videojs-contrib-hls` encoder tag, H.264 1278x720 and AAC, 278 `moof` boxes) stayed on the loading spinner in Flick while IINA played it. All of its `mfhd` sequence numbers are 0, so AVFoundation reads only the first fragment, which holds only audio. `AVURLAsset` still reported the file as playable, and Flick chose AVFoundation. AVPlayer then advanced its clock without producing a video frame, and no fallback triggered. Renumbering the fragments in a scratch copy made AVFoundation read 133.8 MB of video samples. The probe now hands such files to libmpv when the video track has no sample data or when all tracks' sample data covers less than a quarter of the file.
+
+- **Diagnosis:** A Swift `AVURLAsset` check against the original file reported `totalSampleDataLength` 0 and `nominalFrameRate` 0 for the video track and 153,298 audio bytes from a 156,268,920-byte file. `AVAssetReader` returned no video samples. `mpv --no-config --vo=null --ao=null --frames=120` decoded the file.
+- **Unit tests:** `PATH=/opt/homebrew/opt/rustup/bin:$PATH cargo test --locked --features desktop --bin flick av_engine` passed 6 tests on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0). `fragments_avfoundation_drops_are_caught` generates a fragmented MP4 with FFmpeg, zeroes its `mfhd` sequence numbers, and asserts that `mac::can_play` accepts the original and rejects the altered copy. With the new check temporarily disabled, the test failed on the altered copy. A temporary assertion against the downloaded file confirmed that `mac::can_play` now rejects it.
+- **Backend and unit tests:** `PATH=/opt/homebrew/opt/rustup/bin:$PATH FLICK_AUDIO=null cargo test --locked --all-targets` passed across 24 targets, with 969 passed, 0 failed, and 70 ignored. `cargo clippy --locked --features desktop --all-targets -p flick -- -D warnings` passed.
+- **Interactive desktop playback:** Not run.
+
 ### Fork merge of upstream `963eddd7638f` on 2026-12-04
 
 Merged upstream into fork revision `54f8f8d8aad7`. Rapid seeks retain the upstream cumulative target and report that same target to BufferButler. A BufferButler skip ends the current run of rapid seeks once playback accepts the seek request. The upstream mute behavior, command-based seek resets, and the fork's confirmed skip handling are preserved.

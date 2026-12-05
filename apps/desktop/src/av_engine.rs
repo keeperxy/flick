@@ -238,6 +238,15 @@ fn action(args: &[&str]) -> Action {
     }
 }
 
+/// Whether the samples AVFoundation found account for the file, from the
+/// video track's sample bytes, all tracks' sample bytes, and the file's
+/// size. A fragmented MP4 whose fragments AVFoundation drops (repeated
+/// `mfhd` sequence numbers, as some HLS downloaders write) still reads as
+/// playable, but plays on with no picture, so libmpv must play it.
+fn samples_cover_file(video_bytes: i64, all_bytes: i64, file_len: u64) -> bool {
+    video_bytes > 0 && u64::try_from(all_bytes).is_ok_and(|bytes| bytes >= file_len / 4)
+}
+
 /// Whether AVPlayer gets `path` remuxed to HLS rather than as a file.
 pub fn uses_hls(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
@@ -828,7 +837,7 @@ fn codec_name(code: u32) -> String {
 pub(crate) mod mac {
     use super::{
         Action, AudioSwitch, Geometry, LayerFilter, Meaning, Target, VideoSize, codec_name,
-        uses_hls,
+        samples_cover_file, uses_hls,
     };
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
@@ -1056,9 +1065,44 @@ pub(crate) mod mac {
                     URLAssetWithURL: url,
                     options: std::ptr::null_mut::<AnyObject>()
                 ];
-                probe_asset(asset)
+                probe_asset(asset, path)
             }
         })
+    }
+
+    /// Whether AVFoundation read the media data of `path`, the file
+    /// behind `asset`: see `samples_cover_file`.
+    unsafe fn reads_samples(asset: *mut AnyObject, video: *mut AnyObject, path: &Path) -> bool {
+        // SAFETY: guaranteed by the caller: a live AVAsset and its video track.
+        unsafe {
+            let Ok(metadata) = std::fs::metadata(path) else {
+                return false;
+            };
+            let video_bytes: i64 = msg_send![video, totalSampleDataLength];
+            let all: *mut AnyObject = msg_send![asset, tracks];
+            let count: usize = if all.is_null() {
+                0
+            } else {
+                msg_send![all, count]
+            };
+            let all_bytes = (0..count)
+                .map(|index| {
+                    let track: *mut AnyObject = msg_send![all, objectAtIndex: index];
+                    let bytes: i64 = msg_send![track, totalSampleDataLength];
+                    bytes.max(0)
+                })
+                .sum();
+            let covered = samples_cover_file(video_bytes, all_bytes, metadata.len());
+            if !covered {
+                tracing::info!(
+                    video_bytes,
+                    all_bytes,
+                    file_bytes = metadata.len(),
+                    "Using libmpv for a file whose media data AVFoundation doesn't read"
+                );
+            }
+            covered
+        }
     }
 
     /// Attaches the audio tap to the item's first sound track.
@@ -1209,7 +1253,8 @@ pub(crate) mod mac {
         }
     }
 
-    unsafe fn probe_asset(asset: *mut AnyObject) -> Option<Probe> {
+    /// What AVFoundation makes of `asset`, opened from the file `path`.
+    unsafe fn probe_asset(asset: *mut AnyObject, path: &Path) -> Option<Probe> {
         // SAFETY: guaranteed by the caller: a live AVAsset.
         unsafe {
             if asset.is_null() {
@@ -1225,6 +1270,9 @@ pub(crate) mod mac {
                 msg_send![chapters, count]
             };
             if !playable || video.len() != 1 || audio.len() > 1 || chapters > 0 {
+                return None;
+            }
+            if !reads_samples(asset, video[0], path) {
                 return None;
             }
             let subtitles = mov::probe(asset)?;
@@ -1391,7 +1439,7 @@ pub(crate) mod mac {
                         options: std::ptr::null_mut::<AnyObject>()
                     ];
                     let mut probe = mkv_probe
-                        .or_else(|| probe_asset(asset))
+                        .or_else(|| probe_asset(asset, path))
                         .ok_or_else(|| anyhow::anyhow!("AVFoundation can't play this file"))?;
                     let mut embedded = Vec::new();
                     tracks.retain(|track| {
@@ -2402,6 +2450,60 @@ mod tests {
             action(&["screenshot-to-file", "/tmp/a.png", "video"]),
             Action::Screenshot(_)
         ));
+    }
+
+    #[test]
+    fn files_whose_samples_avfoundation_misses_go_to_libmpv() {
+        assert!(samples_cover_file(900, 1_000, 1_100));
+        assert!(samples_cover_file(500, 600, 2_000));
+        // No video samples: the picture never comes.
+        assert!(!samples_cover_file(0, 1_000, 1_100));
+        // Only the first fragment read of a 156 MB download.
+        assert!(!samples_cover_file(10, 153_298, 156_268_920));
+        assert!(!samples_cover_file(10, -1, 1_000));
+    }
+
+    /// A fragmented MP4 whose `mfhd` sequence numbers are all 0, as
+    /// HLS downloaders built on videojs write: AVFoundation reads only the
+    /// first fragment, so it must not get the file. Needs FFmpeg.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fragments_avfoundation_drops_are_caught() {
+        use std::process::Command;
+        let folder = tempfile::tempdir().unwrap();
+        let good = folder.path().join("fragmented.mp4");
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+            .args(["testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i"])
+            .args(["sine=frequency=330:sample_rate=48000", "-t", "6"])
+            .args(["-c:v", "libx264", "-g", "24", "-c:a", "aac"])
+            .args(["-movflags", "+frag_keyframe+empty_moov"])
+            .arg(&good)
+            .output()
+            .expect("FFmpeg runs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut bytes = std::fs::read(&good).unwrap();
+        let mut offset = 0;
+        let mut fragments = 0;
+        while offset + 8 <= bytes.len() {
+            let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8, "Plain 32-bit box sizes");
+            if &bytes[offset + 4..offset + 8] == b"moof" {
+                assert_eq!(&bytes[offset + 12..offset + 16], b"mfhd");
+                bytes[offset + 20..offset + 24].fill(0);
+                fragments += 1;
+            }
+            offset += size;
+        }
+        assert!(fragments > 2, "{fragments} fragments");
+        let broken = folder.path().join("repeated-sequence.mp4");
+        std::fs::write(&broken, bytes).unwrap();
+        assert!(mac::can_play(&good));
+        assert!(!mac::can_play(&broken));
     }
 
     #[test]
