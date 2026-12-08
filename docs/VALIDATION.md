@@ -6,6 +6,14 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Configurable up-next countdown on 2026-12-08
+
+Settings → Appearance gains a Countdown choice (Off, 3, 5, 8, 10, 15 s) under "Play the next video automatically". Off starts the next episode or queued video right away. The default stays 8 seconds, and an unknown saved value falls back to it. The countdown description in all 84 catalogs now takes the chosen length as a placeholder, and the new "Countdown" label is translated in each catalog.
+
+- **Backend and unit tests:** `PATH=/opt/homebrew/opt/rustup/bin:$PATH FLICK_AUDIO=null cargo test --locked --all-targets` passed on Akira (Apple Silicon, macOS 27.2.1, Rust 1.99.0) across 24 targets, with 969 passed, 0 failed, and 70 ignored. This includes `appearance_values_are_clamped` with an unknown `autoplay_delay`, `appearance_round_trips`, and the catalog coverage and placeholder test. `cargo clippy --locked --features desktop --all-targets -p flick -- -D warnings` passed. `cargo fmt --all -- --check` reports no differences in the changed code; the differences it reports in other fork files predate this change.
+- **Desktop build:** See the signed package below once built.
+- **Interactive desktop playback:** Not run.
+
 ### AVFoundation probe for fragmented MP4s with dropped fragments on 2026-12-05
 
 A downloaded fragmented MP4 (`videojs-contrib-hls` encoder tag, H.264 1278x720 and AAC, 278 `moof` boxes) stayed on the loading spinner in Flick while IINA played it. All of its `mfhd` sequence numbers are 0, so AVFoundation reads only the first fragment, which holds only audio. `AVURLAsset` still reported the file as playable, and Flick chose AVFoundation. AVPlayer then advanced its clock without producing a video frame, and no fallback triggered. Renumbering the fragments in a scratch copy made AVFoundation read 133.8 MB of video samples. The probe now hands such files to libmpv when the video track has no sample data or when all tracks' sample data covers less than a quarter of the file.

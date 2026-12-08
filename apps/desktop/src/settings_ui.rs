@@ -12,8 +12,9 @@ use crate::player_prefs::{ControlsChoice, MAX_VOLUMES, ReplayGain, SEEK_STEPS, S
 use crate::{
     shortcuts::{Preset, Shortcut, display},
     theme::{
-        AUTOPLAY_DELAYS, ContrastChoice, Fonts, MotionChoice, SUBTITLE_POSITION, SUBTITLE_SCALE, SchemeChoice,
-        StyleChoice, SubtitleBackground, TEXT_SCALE, accents, subtitle_colors, subtitle_outlines,
+        AUTOPLAY_DELAYS, ContrastChoice, Fonts, MotionChoice, SUBTITLE_POSITION, SUBTITLE_SCALE,
+        SchemeChoice, StyleChoice, SubtitleBackground, TEXT_SCALE, accents, subtitle_colors,
+        subtitle_outlines,
     },
 };
 use gpui::{AnyElement, FontWeight, Rgba, hsla, linear_color_stop, linear_gradient};
