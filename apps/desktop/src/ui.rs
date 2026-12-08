@@ -142,9 +142,6 @@ const STATUS_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long an automatic quality change is explained on the video.
 const AUTO_QUALITY_NOTICE: Duration = Duration::from_secs(4);
 
-/// How long the next episode waits before starting.
-const UP_NEXT_DELAY: Duration = Duration::from_secs(8);
-
 /// Playback speeds stepped through by the shuttle-forward key.
 const SHUTTLE_SPEEDS: [f64; 4] = [1., 1.5, 2., 4.];
 
@@ -4119,7 +4116,7 @@ impl Flick {
         if self
             .up_next
             .as_ref()
-            .is_some_and(|(_, _, started)| started.elapsed() >= UP_NEXT_DELAY)
+            .is_some_and(|(_, _, started)| started.elapsed() >= self.up_next_delay())
             && self.view == View::Player
             && self.trigger_up_next(player_ui::Origin::Pointer, window, cx)
         {
@@ -5673,6 +5670,11 @@ impl Flick {
                 *changed |= self.up_next.is_some();
             }
         }
+    }
+
+    /// How long the next video waits before starting, from Settings.
+    fn up_next_delay(&self) -> Duration {
+        Duration::from_secs(u64::from(self.store.data.appearance.autoplay_delay))
     }
 
     fn trigger_up_next(

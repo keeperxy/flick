@@ -2686,7 +2686,8 @@ impl Flick {
     fn up_next_card(&self, cx: &Context<Self>) -> Option<Div> {
         let (path, _, started) = self.up_next.as_ref()?;
         let t = cx.theme();
-        let left = super::UP_NEXT_DELAY
+        let left = self
+            .up_next_delay()
             .saturating_sub(started.elapsed())
             .as_secs_f32()
             .ceil();

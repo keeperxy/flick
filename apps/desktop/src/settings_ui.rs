@@ -12,7 +12,7 @@ use crate::player_prefs::{ControlsChoice, MAX_VOLUMES, ReplayGain, SEEK_STEPS, S
 use crate::{
     shortcuts::{Preset, Shortcut, display},
     theme::{
-        ContrastChoice, Fonts, MotionChoice, SUBTITLE_POSITION, SUBTITLE_SCALE, SchemeChoice,
+        AUTOPLAY_DELAYS, ContrastChoice, Fonts, MotionChoice, SUBTITLE_POSITION, SUBTITLE_SCALE, SchemeChoice,
         StyleChoice, SubtitleBackground, TEXT_SCALE, accents, subtitle_colors, subtitle_outlines,
     },
 };
@@ -142,6 +142,17 @@ impl Flick {
             |this, window, cx| {
                 this.set_appearance(|a| a.autoplay_next = !a.autoplay_next, window, cx)
             },
+        );
+        let delays: Vec<(u32, &'static str)> = AUTOPLAY_DELAYS
+            .into_iter()
+            .zip([tr("Off"), "3 s", "5 s", "8 s", "10 s", "15 s"])
+            .collect();
+        let countdown = self.segmented(
+            "autoplay-delay",
+            &delays,
+            appearance.autoplay_delay,
+            cx,
+            |this, delay, window, cx| this.set_appearance(|a| a.autoplay_delay = delay, window, cx),
         );
         let percent = |value: f32| format!("{}%", (value * 100.).round());
         let text_size = h_flex()
@@ -436,12 +447,21 @@ impl Flick {
                         &t,
                         Some("play"),
                         tr("Play the next video automatically"),
-                        Some(tr("The next episode or queued video starts after an 8-second countdown").into()),
+                        (appearance.autoplay_delay > 0).then(|| {
+                            trf(
+                                "The next episode or queued video starts after a {0}-second countdown",
+                                &[&appearance.autoplay_delay],
+                            )
+                            .into()
+                        }),
                         autoplay,
                     )
                     .into_any_element(),
                 ]
                 .into_iter()
+                .chain(appearance.autoplay_next.then(|| {
+                    row(&t, Some("clock"), tr("Countdown"), None, countdown).into_any_element()
+                }))
                 .chain(self.playback_rows(cx))
                 .collect(),
             ))

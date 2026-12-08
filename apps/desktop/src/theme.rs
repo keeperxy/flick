@@ -129,6 +129,11 @@ pub fn subtitle_colors() -> [(&'static str, u32); 4] {
 pub const SUBTITLE_SCALE: (f32, f32) = (0.5, 2.);
 pub const SUBTITLE_POSITION: (u32, u32) = (50, 100);
 pub const TEXT_SCALE: (f32, f32) = (0.85, 1.5);
+/// Countdown lengths before the next video starts, in seconds. Zero starts it
+/// right away.
+pub const AUTOPLAY_DELAYS: [u32; 6] = [0, 3, 5, 8, 10, 15];
+/// The countdown length used when none is saved or the saved one is unknown.
+pub const DEFAULT_AUTOPLAY_DELAY: u32 = 8;
 
 impl SubtitleStyle {
     fn sanitize(&mut self) {
@@ -333,6 +338,9 @@ pub struct Appearance {
     pub autohide_controls: bool,
     /// Start the next episode of a show when one ends.
     pub autoplay_next: bool,
+    /// Seconds of countdown before the next video starts, one of
+    /// [`AUTOPLAY_DELAYS`].
+    pub autoplay_delay: u32,
     /// Multiple of each style's text sizes.
     pub text_scale: f32,
     pub contrast: ContrastChoice,
@@ -351,6 +359,7 @@ impl Default for Appearance {
             accent: None,
             autohide_controls: true,
             autoplay_next: true,
+            autoplay_delay: DEFAULT_AUTOPLAY_DELAY,
             text_scale: 1.,
             contrast: ContrastChoice::System,
             motion: MotionChoice::System,
@@ -365,6 +374,9 @@ impl Appearance {
         // Sliders step in hundredths; drop accumulated float noise.
         self.text_scale = (finite_clamp(self.text_scale, TEXT_SCALE, 1.) * 100.).round() / 100.;
         self.accent = self.accent.map(|accent| accent & 0xffffff);
+        if !AUTOPLAY_DELAYS.contains(&self.autoplay_delay) {
+            self.autoplay_delay = DEFAULT_AUTOPLAY_DELAY;
+        }
         self.subtitles.sanitize();
     }
 }
@@ -1756,6 +1768,7 @@ mod tests {
             accent: Some(0x3fa34d),
             autohide_controls: false,
             autoplay_next: false,
+            autoplay_delay: 0,
             text_scale: 1.25,
             contrast: ContrastChoice::High,
             motion: MotionChoice::Reduced,
@@ -2121,11 +2134,12 @@ mod tests {
     #[test]
     fn appearance_values_are_clamped() {
         let mut appearance: Appearance = serde_json::from_str(
-            r#"{"text_scale":9,"accent":4294967295,"subtitles":{"scale":-1,"color":4278190335,"position":3}}"#,
+            r#"{"text_scale":9,"accent":4294967295,"autoplay_delay":7,"subtitles":{"scale":-1,"color":4278190335,"position":3}}"#,
         )
         .unwrap();
         appearance.sanitize();
         assert_eq!(appearance.text_scale, TEXT_SCALE.1);
+        assert_eq!(appearance.autoplay_delay, DEFAULT_AUTOPLAY_DELAY);
         assert_eq!(appearance.accent, Some(0xffffff));
         assert_eq!(appearance.subtitles.scale, SUBTITLE_SCALE.0);
         assert_eq!(appearance.subtitles.color, 0x0000ff);
