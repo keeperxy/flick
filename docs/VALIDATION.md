@@ -13,6 +13,7 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 - **Linux desktop build.** `cargo build --locked -p flick --bin flick` passed (debug). Cargo warned about future Rust compatibility of `proc-macro-error2 2.0.1`.
 - **Local playback backend.** A temporary test scanned four FFmpeg-generated 0.8-second MP4s and used the desktop queue, autoplay selection, and libmpv player actor with null audio. Despite a simulated suggestion for the last file at each end, all four loaded, advanced past 0.1 seconds and reached EOF in order (Season 2 E1, E2, E10, then Season 10 E1). The queue stopped there.
 - **Formatting.** `git diff --check` passed. Rustfmt with `skip_children=true` reported the same four pre-existing differences in `ui.rs` as on the parent revision and none in `queue.rs`.
+- **Akira macOS build and installation.** Built revision `8535722` in the logged-in Terminal with `scripts/package-macos.sh --no-dmg --force`, cached BD-J classes and the Apple Development identity. The package verification passed, including the bundled FFmpeg and FFprobe launch checks. Staged the app alongside the installed copy, moved the previous bundle to Trash and installed the replacement at `/Applications/Flick.app`. The installed executable matched the build byte for byte and `codesign --verify --deep --strict` passed.
 - **Interactive desktop playback.** The GUI and macOS playback were not exercised.
 
 ### Fork merge of upstream `2c09cf4734f7` on 2026-12-10
