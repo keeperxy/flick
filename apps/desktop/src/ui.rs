@@ -4542,14 +4542,6 @@ impl Flick {
         }
     }
 
-    /// The next local video for the countdown.
-    fn next_video(&self) -> Option<PathBuf> {
-        self.queue
-            .next()
-            .and_then(|index| self.queue.items()[index].path().map(PathBuf::from))
-            .or_else(|| self.store.data.adjacent_episode(self.path.as_deref()?, 1))
-    }
-
     /// Plays `path` from the queue, or starts a queue for it: its show's
     /// episodes in order, the rest of its folder (read off the UI thread),
     /// or just this video.
@@ -4659,6 +4651,11 @@ impl Flick {
     /// Queues `videos` in order and plays the first. Videos not already in
     /// the library stay out of it and out of history.
     fn play_folder(&mut self, videos: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        // Match the path spelling open_local uses for existing library entries.
+        let videos: Vec<_> = videos
+            .into_iter()
+            .map(|path| known_form(&self.store.data, path))
+            .collect();
         let Some(first) = videos.first().cloned() else {
             self.error = Some("This folder and its subfolders have no videos.".into());
             cx.notify();
@@ -4667,7 +4664,7 @@ impl Flick {
         self.store.data.set_transient(videos.iter().cloned());
         let seed = getrandom::u64().unwrap_or(0x9e37_79b9_7f4a_7c15);
         // Opening the first video finds it queued and keeps this queue.
-        self.queue.replace(videos, &first, seed);
+        self.queue.replace_folder(videos, &first, seed);
         self.open(first, player_ui::Origin::Pointer, window, cx);
     }
 
@@ -5184,6 +5181,7 @@ impl Flick {
                 if let Some(index) = queued {
                     self.open_queue_item(index, player_ui::Origin::Keyboard, window, cx);
                 } else if !self.queue.continuous
+                    && !self.queue.is_folder()
                     && let Some(path) = self.path.as_deref()
                     && !flick_tags::is_audio(path)
                     && let Some(adjacent) = self.store.data.adjacent_episode(path, step)
@@ -5647,29 +5645,17 @@ impl Flick {
         decision: flick::bufferbutler::EofDecision,
         changed: &mut bool,
     ) {
-        match decision {
-            flick::bufferbutler::EofDecision::Pending => {}
-            flick::bufferbutler::EofDecision::Queue(next) => {
-                self.up_next = Some((next.path, Some(next.start), Instant::now()));
-                *changed = true;
-            }
-            flick::bufferbutler::EofDecision::Stop => {
-                if self.up_next.take().is_some() {
-                    *changed = true;
-                }
-            }
-            flick::bufferbutler::EofDecision::Unmanaged => {
-                self.up_next = self
-                    .store
-                    .data
-                    .appearance
-                    .autoplay_next
-                    .then(|| self.next_video())
-                    .flatten()
-                    .map(|path| (path, None, Instant::now()));
-                *changed |= self.up_next.is_some();
-            }
+        if decision == flick::bufferbutler::EofDecision::Pending {
+            return;
         }
+        let target = autoplay_target(
+            &self.queue,
+            decision,
+            self.store.data.appearance.autoplay_next,
+            || self.store.data.adjacent_episode(self.path.as_deref()?, 1),
+        );
+        *changed |= self.up_next.is_some() || target.is_some();
+        self.up_next = target.map(|(path, resume)| (path, resume, Instant::now()));
     }
 
     /// How long the next video waits before starting, from Settings.
@@ -6275,9 +6261,80 @@ fn known_form(store: &crate::store::Settings, canonical: PathBuf) -> PathBuf {
     canonical
 }
 
+fn autoplay_target(
+    queue: &crate::queue::Queue,
+    decision: flick::bufferbutler::EofDecision,
+    autoplay: bool,
+    adjacent_episode: impl FnOnce() -> Option<PathBuf>,
+) -> Option<(PathBuf, Option<f64>)> {
+    use flick::bufferbutler::EofDecision;
+    let queued = || {
+        let item = &queue.items()[queue.next()?];
+        Some((item.path()?.to_owned(), None))
+    };
+    // A folder can include extras missing from the service's episode sequence.
+    // Its last item also ends playback, even if the library has more episodes.
+    match decision {
+        EofDecision::Pending => None,
+        _ if queue.is_folder() => autoplay.then(queued).flatten(),
+        EofDecision::Queue(next) => Some((next.path, Some(next.start))),
+        EofDecision::Stop => None,
+        EofDecision::Unmanaged if autoplay => {
+            queued().or_else(|| adjacent_episode().map(|path| (path, None)))
+        }
+        EofDecision::Unmanaged => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_folder_follows_every_file_even_when_episode_order_differs() {
+        use flick::bufferbutler::{EofDecision, QueuedEpisode};
+
+        let first = PathBuf::from("E1.mp4");
+        let extra = PathBuf::from("E1_bonus.mp4");
+        let last = PathBuf::from("E2.mp4");
+        let files = vec![first.clone(), extra.clone(), last.clone()];
+        let mut queue = crate::queue::Queue::default();
+        queue.replace_folder(files.clone(), &first, 1);
+        let suggestion = EofDecision::Queue(QueuedEpisode {
+            path: last.clone(),
+            start: 42.,
+        });
+        let outside = || Some(PathBuf::from("E3.mp4"));
+        assert_eq!(
+            autoplay_target(&queue, suggestion.clone(), true, outside),
+            Some((extra.clone(), None))
+        );
+        assert_eq!(
+            autoplay_target(&queue, suggestion.clone(), false, outside),
+            None
+        );
+        assert!(queue.select(&extra));
+        assert_eq!(
+            autoplay_target(&queue, EofDecision::Stop, true, outside),
+            Some((last.clone(), None))
+        );
+        assert!(queue.select(&last));
+        assert_eq!(
+            autoplay_target(&queue, EofDecision::Unmanaged, true, outside),
+            None
+        );
+        queue.repeat = true;
+        assert_eq!(
+            autoplay_target(&queue, EofDecision::Stop, true, outside),
+            Some((first.clone(), None))
+        );
+
+        queue.replace(files, &first, 1);
+        assert_eq!(
+            autoplay_target(&queue, suggestion, true, outside),
+            Some((last, Some(42.)))
+        );
+    }
 
     #[test]
     fn only_standard_range_video_draws_in_one_pass() {

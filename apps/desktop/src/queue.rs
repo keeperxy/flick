@@ -39,6 +39,8 @@ pub struct Queue {
     ordered: Vec<u64>,
     sequence: u64,
     shuffle: bool,
+    /// Play Folder owns the order even when a service suggests another episode.
+    folder: bool,
     /// An explicitly played album or playlist advances without a countdown.
     pub continuous: bool,
     pub repeat: bool,
@@ -70,6 +72,7 @@ impl Queue {
     }
 
     fn set_items(&mut self, entries: impl IntoIterator<Item = Entry>) {
+        self.folder = false;
         self.items = entries.into_iter().map(|entry| self.item(entry)).collect();
         self.ordered = self.items.iter().map(|item| item.id).collect();
         self.current = None;
@@ -91,6 +94,15 @@ impl Queue {
         if self.shuffle {
             self.shuffle_rest(seed);
         }
+    }
+
+    pub fn replace_folder(&mut self, paths: Vec<PathBuf>, first: &Path, seed: u64) {
+        self.replace(paths, first, seed);
+        self.folder = true;
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.folder
     }
 
     /// Keep the supplied order and allow repeated URLs or paths.
@@ -120,6 +132,7 @@ impl Queue {
     }
 
     pub fn clear(&mut self) {
+        self.folder = false;
         self.items.clear();
         self.ordered.clear();
         self.current = None;

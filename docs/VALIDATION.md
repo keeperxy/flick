@@ -6,6 +6,15 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Play Folder queue order on 2026-12-15
+
+- **Linux desktop tests.** With the previous selection logic, a simulated BufferButler suggestion for E2 at 42 seconds bypassed the bonus file after E1. The new regression test passed with the fix, including a stop reply, disabled autoplay, folder end, repeat, and returning to ordinary episode playback. All nine selected tests passed with `FLICK_AUDIO=null cargo test --locked -p flick --bin flick -- play_folder queue::tests:: store::tests::transient playback_actor::tests::keep_open_credits`.
+- **BufferButler integration.** All 12 tests passed with `FLICK_AUDIO=null cargo test --locked -p flick --test bufferbutler`.
+- **Linux desktop build.** `cargo build --locked -p flick --bin flick` passed (debug). Cargo warned about future Rust compatibility of `proc-macro-error2 2.0.1`.
+- **Local playback backend.** A temporary test scanned four FFmpeg-generated 0.8-second MP4s and used the desktop queue, autoplay selection, and libmpv player actor with null audio. Despite a simulated suggestion for the last file at each end, all four loaded, advanced past 0.1 seconds and reached EOF in order (Season 2 E1, E2, E10, then Season 10 E1). The queue stopped there.
+- **Formatting.** `git diff --check` passed. Rustfmt with `skip_children=true` reported the same four pre-existing differences in `ui.rs` as on the parent revision and none in `queue.rs`.
+- **Interactive desktop playback.** The GUI and macOS playback were not exercised.
+
 ### Fork merge of upstream `2c09cf4734f7` on 2026-12-10
 
 Merged upstream Flick 0.1.4 into fork revision `a70d09079e7a`. The streaming server uses `MediaServer::bind_with` for the upstream browser player and on-demand HLS conversion. Desktop streaming uses the network interfaces and the HTTP range and conversion checks bind explicitly to loopback. The BufferButler integration and configurable up-next countdown carry forward from the fork.
