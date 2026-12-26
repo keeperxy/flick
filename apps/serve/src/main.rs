@@ -178,16 +178,13 @@ async fn main() -> Result<()> {
     if let Some(reason) = bind::refusal(bind.ip()) {
         bail!(reason);
     }
-    // Only after the address is acceptable, so a refused start leaves no
-    // state folder or token behind.
-    let token = auth::load_or_create_token(&state_dir, args.new_token)?;
-
     if args.print_pairing {
         if bind.port() == 0 {
             bail!(
                 "--print-pairing needs a fixed port; port 0 is chosen when the server starts, and its startup line shows the real one"
             );
         }
+        let token = auth::load_or_create_token(&state_dir, args.new_token)?;
         print_pairing(bind, &token, None, None)?;
         return Ok(());
     }
@@ -229,13 +226,18 @@ async fn main() -> Result<()> {
             },
             _ => flick_remote::tls::Certificate::Tailscale,
         });
+    let token = if args.new_token {
+        auth::generate_token()
+    } else {
+        auth::load_or_create_token(&state_dir, false)?
+    };
     let started = Server::start(ServerConfig {
         bind,
         token: token.clone(),
         name: args.name.clone().unwrap_or_else(computer_name),
         sources,
         poster_cache: poster_cache().filter(|dir| dir.is_dir()),
-        state_dir,
+        state_dir: state_dir.clone(),
         ffmpeg: args.ffmpeg.clone(),
         max_transcodes: args.max_transcodes,
         transfers: downloads
@@ -258,6 +260,15 @@ async fn main() -> Result<()> {
             return Err(error);
         }
     };
+    if args.new_token
+        && let Err(error) = auth::save_token(&state_dir, &token)
+    {
+        server.shutdown().await;
+        if let Some(downloads) = downloads {
+            downloads.stop().await;
+        }
+        return Err(error);
+    }
     let code = server
         .pairing()
         .filter(|_| args.pair_code)
@@ -477,9 +488,8 @@ async fn status(state_dir: &Path) -> Result<()> {
     };
     let client = local_client()?;
     let library: Library = get_json(&client, listen, &token, &protocol::paths::library()).await?;
-    let hello: protocol::Hello = get_json(&client, listen, &token, &protocol::paths::hello())
-        .await
-        .unwrap_or_default();
+    let hello: protocol::Hello =
+        get_json(&client, listen, &token, &protocol::paths::hello()).await?;
     let transfers = if library.capabilities.contains(&Capability::Downloads) {
         let rows: Vec<TransferRow> =
             get_json(&client, listen, &token, &protocol::paths::transfers()).await?;

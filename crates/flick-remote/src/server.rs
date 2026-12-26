@@ -269,7 +269,10 @@ impl Server {
         });
         // A source that cannot be read at all is a configuration mistake;
         // say so now rather than serving an empty library.
-        let rows = state.transfer_rows().await.ok().flatten();
+        let rows = state
+            .transfer_rows()
+            .await
+            .map_err(|()| anyhow::anyhow!("Could not verify the initial list of transfers"))?;
         let entries = library::load(&state.sources, state.poster_cache.as_deref()).await?;
         state.install(entries, rows.as_deref());
 
@@ -750,7 +753,17 @@ fn overlay_transfers(index: &mut Index, rows: &[TransferRow], stream_incomplete:
             row.phase,
             protocol::TransferPhase::Checking | protocol::TransferPhase::Error
         );
-        for file in row.files.iter().filter(|file| file.selected) {
+        for file in &row.files {
+            if !file.selected {
+                // A piece crossing the selection boundary can create a
+                // sparse sibling. Never expose it as a complete local file.
+                if let Some(id) = &file.video_id
+                    && index.by_id.remove(id).is_some()
+                {
+                    index.order.retain(|entry| entry != id);
+                }
+                continue;
+            }
             let done = !verifying && file.verified_bytes >= file.size;
             let progress = if file.size == 0 {
                 if done { 1.0 } else { 0.0 }
@@ -1168,7 +1181,7 @@ fn describe(id: &str, entry: &Entry, media: &MediaCache, resume: Option<Progress
 /// FFmpeg nothing is inspected and the listing shows what the source saved.
 struct MediaCache {
     encoder: Option<Encoder>,
-    entries: Mutex<HashMap<PathBuf, (Stamp, MediaInfo)>>,
+    entries: Mutex<HashMap<PathBuf, (Stamp, Option<MediaInfo>)>>,
     inspecting: tokio::sync::Semaphore,
 }
 
@@ -1190,6 +1203,10 @@ impl MediaCache {
 
     /// What is known about a file right now, if it has not changed since.
     fn get(&self, path: &Path) -> Option<MediaInfo> {
+        self.cached(path).flatten()
+    }
+
+    fn cached(&self, path: &Path) -> Option<Option<MediaInfo>> {
         let stamp = Self::stamp(path)?;
         let entries = self
             .entries
@@ -1204,36 +1221,34 @@ impl MediaCache {
     /// The cached result, or one ffprobe run. None without FFmpeg, or when
     /// the file cannot be read or inspected.
     async fn inspect(&self, path: &Path) -> Option<MediaInfo> {
-        if let Some(info) = self.get(path) {
-            return Some(info);
+        if let Some(info) = self.cached(path) {
+            return info;
         }
         let encoder = self.encoder.as_ref()?;
         let _permit = self.inspecting.acquire().await.ok()?;
-        if let Some(info) = self.get(path) {
-            return Some(info);
+        if let Some(info) = self.cached(path) {
+            return info;
         }
         let stamp = Self::stamp(path)?;
-        match transcode::inspect(encoder, path).await {
-            Ok(info) => {
-                self.entries
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .insert(path.to_owned(), (stamp, info.clone()));
-                Some(info)
-            }
-            Err(error) => {
+        let info = transcode::inspect(encoder, path)
+            .await
+            .map_err(|error| {
                 tracing::warn!(video = %path.display(), "Could not inspect the video: {error:#}");
-                None
-            }
-        }
+            })
+            .ok();
+        self.entries
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(path.to_owned(), (stamp, info.clone()));
+        info
     }
 
     /// [`Self::inspect`] for the transcoder's synchronous resolver. On a
     /// multi-threaded runtime an uninspected file is probed in place; on a
     /// single-threaded one only the cache answers.
     fn resolve_blocking(&self, path: &Path) -> Option<MediaInfo> {
-        if let Some(info) = self.get(path) {
-            return Some(info);
+        if let Some(info) = self.cached(path) {
+            return info;
         }
         let handle = tokio::runtime::Handle::try_current().ok()?;
         if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
@@ -1264,7 +1279,7 @@ impl MediaCache {
                 if !entry.complete || !entry.on_disk() {
                     continue;
                 }
-                if cache.get(&entry.path).is_none() {
+                if cache.cached(&entry.path).is_none() {
                     cache.inspect(&entry.path).await;
                 }
             }

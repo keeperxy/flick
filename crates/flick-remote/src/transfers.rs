@@ -477,7 +477,14 @@ async fn list_transfers(State(backend): Backend) -> Response {
         Err(refused) => return refused,
     };
     run(backend, TransferCommand::List, |reply| match reply {
-        TransferReply::Transfers(rows) => Some(Json(rows).into_response()),
+        TransferReply::Transfers(mut rows) => {
+            for file in rows.iter_mut().flat_map(|row| row.files.iter_mut()) {
+                if !file.selected {
+                    file.video_id = None;
+                }
+            }
+            Some(Json(rows).into_response())
+        }
         _ => None,
     })
     .await
@@ -942,7 +949,8 @@ pub fn phase(state: TransferState) -> TransferPhase {
 /// Turns adapter snapshots into [`TransferRow`]s. Torrent-relative file
 /// paths come from each torrent's metadata and are kept per infohash.
 ///
-/// `video_id` is set for a selected video file whose absolute path lies
+/// Internal rows include boundary fragments. The HTTP handler strips their IDs.
+/// `video_id` is set for a video file whose absolute path lies
 /// under `video_root` (the download folder whose files the listing serves),
 /// computed with the server's id salt from the canonical path the adapter
 /// reports, so it equals the listing id before and after completion.
@@ -1018,19 +1026,16 @@ impl TransferRows {
                     verified_bytes: file.verified_bytes,
                     selected: file.selected,
                     will_delete: will_delete(file, share),
-                    video_id: self.video_id(&file.path, file.selected),
+                    video_id: self.video_id(&file.path),
                 })
                 .collect(),
         }
     }
 
-    fn video_id(&self, path: &Path, selected: bool) -> Option<String> {
+    fn video_id(&self, path: &Path) -> Option<String> {
         let root = self.video_root.as_ref()?;
-        (selected
-            && path.is_absolute()
-            && path.starts_with(root)
-            && flick_core::library::is_video(path))
-        .then(|| ids::video_id(&self.salt, path))
+        (path.is_absolute() && path.starts_with(root) && flick_core::library::is_video(path))
+            .then(|| ids::video_id(&self.salt, path))
     }
 
     /// The salt ids are made with.

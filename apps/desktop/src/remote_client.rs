@@ -2750,7 +2750,7 @@ async fn run_command(
                 input: input.clone(),
                 files: files.clone(),
             }),
-            COMMAND_TIMEOUT,
+            RESOLVE_TIMEOUT + COMMAND_TIMEOUT,
         ),
         Command::Pause { id } => (
             Method::POST,

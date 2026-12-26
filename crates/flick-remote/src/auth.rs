@@ -45,6 +45,12 @@ pub fn is_valid_token(token: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Persist a replacement only after its server owns the state lock.
+pub fn save_token(state_dir: &Path, token: &str) -> Result<()> {
+    anyhow::ensure!(is_valid_token(token), "Invalid pairing token");
+    write_private(&state_dir.join(TOKEN_FILE), token.as_bytes())
+}
+
 /// The token saved in `<state_dir>/token`, made and saved (mode 0600 on
 /// Unix) when there is none or `replace` is set. A damaged file is an error
 /// rather than a silent revocation of every paired Flick.

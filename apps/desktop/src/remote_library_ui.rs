@@ -2283,7 +2283,7 @@ impl Flick {
             name: self.store.data.remote.serve_name.clone(),
             new_token,
             bind: None,
-            ffmpeg: None,
+            ffmpeg: flick_fetch::ffmpeg::find(None),
             before_start: Some(Box::new(move || barrier.wait())),
             browsers: self.store.data.remote.allow_browsers,
         });

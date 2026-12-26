@@ -507,7 +507,7 @@ async fn serve(
     extras: Extras,
     generation: u64,
     events: mpsc::Sender<(u64, ServeStatus)>,
-    stopped: tokio::sync::oneshot::Receiver<()>,
+    mut stopped: tokio::sync::oneshot::Receiver<()>,
 ) {
     let send = |status| {
         let _ = events.send((generation, status));
@@ -526,7 +526,11 @@ async fn serve(
     };
     let bind = match options.bind {
         Some(bind) => bind,
-        None => match bind::tailscale_ipv4().await {
+        None => match tokio::select! {
+            biased;
+            _ = &mut stopped => return,
+            result = bind::tailscale_ipv4() => result,
+        } {
             Ok(ip) => SocketAddr::new(IpAddr::V4(ip), protocol::DEFAULT_PORT),
             Err(error) => {
                 tracing::info!(%error, "No Tailscale address for the in-app server");
