@@ -186,7 +186,7 @@ async fn install_from(
     cancel: &CancellationToken,
     progress: &mut (impl FnMut(u64, Option<u64>) + Send),
 ) -> Result<PathBuf> {
-    let partial = dir.join(format!(".{asset}.download"));
+    let partial = dir.join(format!(".{asset}.download{}", std::env::consts::EXE_SUFFIX));
     let target = dir.join(format!("yt-dlp{}", std::env::consts::EXE_SUFFIX));
     download_checked(
         client, sums_url, asset_url, asset, &partial, "yt-dlp", cancel, progress,
@@ -198,17 +198,20 @@ async fn install_from(
             use std::os::unix::fs::PermissionsExt as _;
             tokio::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).await?;
         }
+        let version = version(&partial, "--version", Duration::from_secs(90), "yt-dlp").await?;
         tokio::fs::rename(&partial, &target)
             .await
-            .with_context(|| format!("Could not install yt-dlp at {}", target.display()))
+            .with_context(|| format!("Could not install yt-dlp at {}", target.display()))?;
+        Ok::<_, anyhow::Error>(version)
     }
     .await;
-    if let Err(error) = installed {
-        let _ = tokio::fs::remove_file(&partial).await;
-        return Err(error);
-    }
-    // The first start unpacks the standalone build, which takes a moment.
-    let version = version(&target, "--version", Duration::from_secs(90), "yt-dlp").await?;
+    let version = match installed {
+        Ok(version) => version,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(error);
+        }
+    };
     tracing::info!(path = %target.display(), %version, "Installed yt-dlp");
     Ok(target)
 }

@@ -181,6 +181,17 @@ fn decode(bytes: &[u8], utf8_only: bool) -> Result<Cow<'_, str>> {
     }
 }
 
+#[test]
+fn attributes_and_quoted_commas_do_not_change_m3u_labels() {
+    let list = parse_m3u(
+        Path::new("."),
+        "#EXTINF:42 tvg-name=\"A,B\",News, local\nclip.mp4",
+    )
+    .unwrap();
+    assert_eq!(list.entries[0].duration, Some(42.0));
+    assert_eq!(list.entries[0].title.as_deref(), Some("News, local"));
+}
+
 fn parse_m3u(folder: &Path, text: &str) -> Result<Playlist> {
     let mut playlist = Playlist::default();
     let mut pending = None;
@@ -190,7 +201,16 @@ fn parse_m3u(folder: &Path, text: &str) -> Result<Playlist> {
         .filter(|line| !line.is_empty())
     {
         if let Some(info) = line.strip_prefix("#EXTINF:") {
-            let (duration, label) = info.split_once(',').unwrap_or((info, ""));
+            let mut quoted = false;
+            let (attrs, label) = info
+                .split_once(|ch| {
+                    if ch == '"' {
+                        quoted = !quoted;
+                    }
+                    !quoted && ch == ','
+                })
+                .unwrap_or((info, ""));
+            let duration = attrs.split_whitespace().next().unwrap_or_default();
             let (artist, title) = label
                 .split_once(" - ")
                 .map_or((None, nonempty(label)), |(artist, title)| {

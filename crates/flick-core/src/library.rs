@@ -54,15 +54,24 @@ pub fn scan_folder_matching(root: &Path, matches: impl Fn(&Path) -> bool) -> Res
     let mut pending = vec![root.to_owned()];
     let mut files = Vec::new();
     while let Some(folder) = pending.pop() {
-        for entry in
-            std::fs::read_dir(&folder).with_context(|| format!("Read {}", folder.display()))?
-        {
-            let entry = entry?;
-            let kind = entry.file_type()?;
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if folder == root => {
+                return Err(error).with_context(|| format!("Read {}", folder.display()));
+            }
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
                 pending.push(entry.path());
-            } else if kind.is_file() && matches(&entry.path()) {
-                files.push(entry.path().canonicalize()?);
+            } else if kind.is_file()
+                && matches(&entry.path())
+                && let Ok(path) = entry.path().canonicalize()
+            {
+                files.push(path);
             }
         }
     }
@@ -169,6 +178,10 @@ fn marker(stem: &str) -> Option<(usize, u32, u32)> {
             && bytes.get(at).is_some_and(|b| b.eq_ignore_ascii_case(&b'x'))
             && let Some((Some(episode), end)) = digits(at + 1, 3)
             && end - (at + 1) >= 2
+            && !(matches!(episode, 264 | 265)
+                && start >= 2
+                && bytes[start - 1] == b'.'
+                && bytes[start - 2].is_ascii_digit())
             && ends_number(end)
         {
             return Some((start, season, episode));
@@ -311,6 +324,7 @@ mod tests {
 
     #[test]
     fn episode_names_are_recognized() {
+        assert_eq!(episode("Movie.DD5.1x264.mkv"), None);
         let some = |show: &str, s, e| Some((show.to_owned(), s, e));
         assert_eq!(
             episode("/tv/The.Expanse.S01E02.1080p.mkv"),

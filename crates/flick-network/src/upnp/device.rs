@@ -112,30 +112,28 @@ fn parse_device(node: Node<'_, '_>, base: &Url, depth: u8) -> Result<Device> {
         udn: field(node, "UDN").context("UPnP device has no UDN")?,
         device_type: field(node, "deviceType"),
         icons: list(node, "iconList", "icon")
-            .map(|icon| {
-                Ok(Icon {
-                    url: resolve_field(icon, "url", base)?.context("UPnP icon has no URL")?,
+            .filter_map(|icon| {
+                Some(Icon {
+                    url: resolve_field(icon, "url", base).ok()??,
                     mime_type: field(icon, "mimetype"),
                     width: field(icon, "width").and_then(|value| value.parse().ok()),
                     height: field(icon, "height").and_then(|value| value.parse().ok()),
                     depth: field(icon, "depth").and_then(|value| value.parse().ok()),
                 })
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         services: list(node, "serviceList", "service")
-            .map(|service| {
-                let control_url = resolve_field(service, "controlURL", base)?
-                    .context("UPnP service has no controlURL")?;
-                require_http(&control_url)?;
-                Ok(Service {
-                    service_type: field(service, "serviceType")
-                        .context("UPnP service has no serviceType")?,
+            .filter_map(|service| {
+                let control_url = resolve_field(service, "controlURL", base).ok()??;
+                require_http(&control_url).ok()?;
+                Some(Service {
+                    service_type: field(service, "serviceType")?,
                     service_id: field(service, "serviceId"),
                     control_url,
-                    event_sub_url: resolve_field(service, "eventSubURL", base)?,
+                    event_sub_url: resolve_field(service, "eventSubURL", base).ok().flatten(),
                 })
             })
-            .collect::<Result<_>>()?,
+            .collect(),
         embedded_devices: list(node, "deviceList", "device")
             .map(|device| parse_device(device, base, depth + 1))
             .collect::<Result<_>>()?,

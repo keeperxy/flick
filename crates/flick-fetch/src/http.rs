@@ -762,7 +762,7 @@ async fn transfer(
                     continue;
                 }
                 match content_range(response.headers()) {
-                    Some((start, size)) if start == offset => total = size.or(total),
+                    Some((start, size)) if start == offset => total = file.size.or(size).or(total),
                     _ => {
                         part.restart(&mut restarts).await?;
                         total = file.size;
@@ -777,10 +777,11 @@ async fn transfer(
                     part.restart(&mut restarts).await?;
                     meter = Meter::new(0);
                 }
-                total = response.content_length().or(total);
+                total = file.size.or_else(|| response.content_length()).or(total);
             }
             StatusCode::RANGE_NOT_SATISFIABLE if offset > 0 => {
                 if content_range(response.headers()).and_then(|(_, size)| size) == Some(offset)
+                    && file.size.is_none_or(|expected| expected == offset)
                     && (part.hasher.is_some()
                         || part
                             .validator
@@ -2294,6 +2295,31 @@ pub(crate) mod tests {
         .unwrap_err();
         server.abort();
         assert!(error.to_string().contains("already downloading"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn published_size_wins_over_response_length() -> Result<()> {
+        let body = Arc::new(vec![42; 256]);
+        let (origin, _, server) = serve(body.clone(), Behavior::default()).await;
+        let folder = tempfile::tempdir()?;
+        let mut file = remote(&origin, &body, false);
+        file.size = Some(257);
+        let result = download_all(
+            &plain_client(),
+            &[file],
+            folder.path(),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await;
+        server.abort();
+        assert!(result.is_err());
+        assert!(
+            !names(folder.path())
+                .iter()
+                .any(|name| name.ends_with(".mp4"))
+        );
         Ok(())
     }
 

@@ -26,9 +26,11 @@ const DESCRIPTION: &str = r#"
     <manufacturer>Example &amp; Co</manufacturer>
     <UDN>uuid:local-hub</UDN>
     <iconList>
+      <icon><url/></icon>
       <icon><mimetype>image/png</mimetype><width>48</width><height>48</height><url>../art/icon.png</url></icon>
     </iconList>
     <serviceList>
+      <service><controlURL/></service>
       <service>
         <serviceType>urn:schemas-upnp-org:service:ContentDirectory:2</serviceType>
         <serviceId>urn:upnp-org:serviceId:ContentDirectory</serviceId>

@@ -252,6 +252,7 @@ impl Client {
                 .send()
                 .await
                 .context("Could not download the subtitle")?,
+            false,
         )
         .await?;
         ensure!(!bytes.is_empty(), "The subtitle file was empty");
@@ -293,34 +294,40 @@ fn normalize_languages(languages: &str) -> String {
     codes.join(",")
 }
 
-async fn limited_body(response: reqwest::Response) -> Result<Vec<u8>> {
+async fn limited_body(mut response: reqwest::Response, api: bool) -> Result<Vec<u8>> {
     let status = response.status();
     if let Some(length) = response.content_length() {
+        ensure!(length <= MAX_RESPONSE as u64, "The response was too large");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("Could not read the response")?
+    {
         ensure!(
-            length as usize <= MAX_RESPONSE,
+            chunk.len() <= MAX_RESPONSE - bytes.len(),
             "The response was too large"
         );
+        bytes.extend_from_slice(&chunk);
     }
-    let bytes = response
-        .bytes()
-        .await
-        .context("Could not read the response")?;
-    ensure!(bytes.len() <= MAX_RESPONSE, "The response was too large");
     if !status.is_success() {
         let message = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .and_then(|v| v["message"].as_str().map(str::to_owned));
         bail!(match (status.as_u16(), message) {
+            (401 | 403, _) if !api =>
+                "The subtitle download link was refused. Request a fresh link.".into(),
             (401 | 403, _) => "OpenSubtitles rejected the API key. Check it in Settings.".into(),
             (_, Some(message)) => format!("OpenSubtitles: {message}"),
             (code, None) => format!("OpenSubtitles answered with HTTP {code}"),
         });
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 async fn json_body(response: reqwest::Response) -> Result<Value> {
-    serde_json::from_slice(&limited_body(response).await?)
+    serde_json::from_slice(&limited_body(response, true).await?)
         .context("OpenSubtitles returned an unexpected response")
 }
 
@@ -417,10 +424,14 @@ pub fn movie_hash(path: &Path) -> Result<String> {
 
 /// A search phrase from a file name: `The.Movie.2019.1080p.mkv` → `The Movie 2019`.
 pub fn query_from_title(title: &str) -> String {
-    let stem = Path::new(title)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(title);
+    let path = Path::new(title);
+    let stem = (if flick_core::library::is_video(path) {
+        path.file_stem()
+    } else {
+        path.file_name()
+    })
+    .and_then(|s| s.to_str())
+    .unwrap_or(title);
     let mut words = Vec::new();
     for word in stem.split(['.', '_', ' ']) {
         let lower = word.to_ascii_lowercase();
@@ -467,6 +478,7 @@ mod tests {
             query_from_title("The.Movie.2019.1080p.BluRay.mkv"),
             "The Movie 2019"
         );
+        assert_eq!(query_from_title("Dr. Strangelove"), "Dr Strangelove");
         assert_eq!(query_from_title("Night train.mp4"), "Night train");
         assert_eq!(normalize_languages(" en, PT-br,fr,en, x1"), "en,fr,pt-br");
         assert!(Client::with_base(reqwest::Client::new(), API, "  ").is_err());
