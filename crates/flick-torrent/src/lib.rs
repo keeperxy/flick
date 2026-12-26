@@ -1127,7 +1127,9 @@ impl TransferSession {
     /// Only regular metainfo-listed files inside the torrent's output folder
     /// are eligible. Never recursively remove a directory or follow a symlink.
     pub async fn remove(&self, infohash: &str, delete_files: bool) -> Result<()> {
-        let admission = self.admission.lock().await;
+        // Keep the reservation until the last old file is gone. A new share may
+        // otherwise register those same paths while this removal still owns them.
+        let _admission = self.admission.lock().await;
         let handle = self.handle(infohash)?;
         ensure!(
             !matches!(handle.stats().state, TorrentStatsState::Initializing { .. }),
@@ -1154,7 +1156,6 @@ impl TransferSession {
             .await?;
         let is_download = !self.is_explicit_share(infohash);
         self.set_explicit_share(infohash, false)?;
-        drop(admission);
         self.policy_changed.notify_one();
         if delete_files {
             let mut folders = std::collections::BTreeSet::new();
