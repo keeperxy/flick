@@ -26,6 +26,14 @@ Merged the upstream Settings categories, search, dropdowns, and focus handling i
 - **Desktop build.** `PATH=/opt/homebrew/opt/rustup/bin:$PATH cargo build --locked --release --package flick` passed with the default Metal shaders. `file target/release/flick` identified an arm64 Mach-O executable. Both Cargo commands reported future-compatibility warnings for `block 0.1.6` and `proc-macro-error2 2.0.1`.
 - **Formatting.** Rustfmt passed for the two settings files touched by the conflict resolution. `git diff --cached --check` passed for the merge.
 - **Interactive desktop playback.** Not exercised in this run.
+### Shorter retry waits in link-download tests on 2026-12-26
+
+Retries in `flick-fetch` wait 1, 2, 4, and 8 seconds. In unit tests they now wait 10, 20, 40, and 80 ms; the shipped delays are unchanged.
+
+- **Backend tests on Linux** (Tenderli): `cargo test --locked -p flick-fetch --lib` passed 60 tests with 1 ignored in 2.5 s. The same tests took 22 s in the fork's CI on 2026-12-20, on Linux and on Windows.
+- `cargo clippy --locked -p flick-fetch --all-targets -- -D warnings` passed.
+- **Not run:** a real download with a dropped connection.
+
 ### High-contrast text fields in the macOS dark style, on 2026-12-22
 
 A CodeRabbit review on PR #62 found a regression in the change below. In macOS dark mode with High contrast on, a text field's new fill was white at 5% over a card. On that fill, placeholders in the muted color had only 6.15:1 contrast, against the 7:1 they were raised to.
