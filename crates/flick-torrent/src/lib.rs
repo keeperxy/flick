@@ -553,6 +553,8 @@ pub struct TransferSession {
     seed_completed: Arc<AtomicBool>,
     policy_changed: Arc<Notify>,
     explicit_shares: Arc<RwLock<HashSet<String>>>,
+    // A download must not claim the same hash between marking a share and registering it.
+    admission: tokio::sync::Mutex<()>,
     state_dir: PathBuf,
     snapshot_metadata: Mutex<HashMap<usize, Arc<SnapshotMetadata>>>,
     state_lock: Mutex<Option<File>>,
@@ -684,6 +686,7 @@ impl TransferSession {
                         seed_completed,
                         policy_changed,
                         explicit_shares,
+                        admission: tokio::sync::Mutex::new(()),
                         state_dir,
                         snapshot_metadata: Mutex::new(HashMap::new()),
                         state_lock: Mutex::new(Some(lock)),
@@ -786,12 +789,18 @@ impl TransferSession {
             "Torrent identity does not match metadata"
         );
         let selection = validate_selection(selection, resolved.files.len())?;
+        let _admission = self.admission.lock().await;
+        ensure!(!self.cancel.is_cancelled(), "Transfers have shut down");
         if let Ok(existing) = self.handle(&resolved.infohash) {
             ensure!(
                 existing.only_files() == selection,
                 "Torrent already exists with another file selection"
             );
             return Ok(resolved.infohash.clone());
+        }
+        // A cancelled share may have recorded its intent without ever creating an owner.
+        if self.is_explicit_share(&resolved.infohash) {
+            self.set_explicit_share(&resolved.infohash, false)?;
         }
         tokio::fs::create_dir_all(folder)
             .await
@@ -863,6 +872,8 @@ impl TransferSession {
             None,
         )
         .to_string();
+        let output_folder = utf8_path(&output_folder)?.to_owned();
+        let admission = self.admission.lock().await;
         let already_managed = self.handle(&infohash).is_ok();
         ensure!(
             !already_managed,
@@ -877,7 +888,7 @@ impl TransferSession {
             .add_torrent(
                 AddTorrent::from_bytes(bytes.clone()),
                 Some(AddTorrentOptions {
-                    output_folder: Some(utf8_path(&output_folder)?.to_owned()),
+                    output_folder: Some(output_folder),
                     overwrite: true,
                     paused: true, // Verify existing files before announcing or downloading.
                     ..Default::default()
@@ -886,10 +897,16 @@ impl TransferSession {
             .await?
             .into_handle()
             .context("Missing shared torrent")?;
+        drop(admission);
         let verification = tokio::select! {
             result = handle.wait_until_initialized() => result,
             () = cancel.cancelled() => bail!("Sharing cancelled during verification"),
         };
+        let _admission = self.admission.lock().await;
+        ensure!(
+            Arc::ptr_eq(&handle, &self.handle(&infohash)?),
+            "Share changed during verification"
+        );
         if verification.is_err() || !handle.stats().finished {
             self.session
                 .delete(TorrentIdOrHash::Hash(parsed.info_hash), false)
@@ -1052,6 +1069,11 @@ impl TransferSession {
         }
         // Re-register verified existing data with the explicit peer list. This
         // avoids exposing the library's private peer-injection implementation.
+        let _admission = self.admission.lock().await;
+        ensure!(
+            Arc::ptr_eq(&handle, &self.handle(infohash)?),
+            "Transfer changed while resuming"
+        );
         let bytes = handle.with_metadata(|m| m.torrent_bytes.clone())?;
         let output_folder = utf8_path(handle.output_folder())?.to_owned();
         let only_files = handle.only_files();
@@ -1105,6 +1127,7 @@ impl TransferSession {
     /// Only regular metainfo-listed files inside the torrent's output folder
     /// are eligible. Never recursively remove a directory or follow a symlink.
     pub async fn remove(&self, infohash: &str, delete_files: bool) -> Result<()> {
+        let admission = self.admission.lock().await;
         let handle = self.handle(infohash)?;
         ensure!(
             !matches!(handle.stats().state, TorrentStatsState::Initializing { .. }),
@@ -1131,6 +1154,7 @@ impl TransferSession {
             .await?;
         let is_download = !self.is_explicit_share(infohash);
         self.set_explicit_share(infohash, false)?;
+        drop(admission);
         self.policy_changed.notify_one();
         if delete_files {
             let mut folders = std::collections::BTreeSet::new();
@@ -1356,16 +1380,19 @@ impl TransferSession {
             .explicit_shares
             .write()
             .expect("share registry poisoned");
+        let mut updated = shares.clone();
         if explicit {
-            shares.insert(infohash.to_owned());
+            updated.insert(infohash.to_owned());
         } else {
-            shares.remove(infohash);
+            updated.remove(infohash);
         }
-        let bytes = serde_json::to_vec(&*shares)?;
+        let bytes = serde_json::to_vec(&updated)?;
         let temporary = self.state_dir.join("explicit-shares.tmp");
         std::fs::write(&temporary, bytes).context("Write share identities")?;
         std::fs::rename(temporary, self.state_dir.join("explicit-shares.json"))
-            .context("Save share identities")
+            .context("Save share identities")?;
+        *shares = updated;
+        Ok(())
     }
 
     fn handle(&self, infohash: &str) -> Result<Arc<ManagedTorrent>> {

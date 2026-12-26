@@ -193,6 +193,37 @@ async fn local_clients_share_select_pause_restart_resume_and_verify() -> Result<
     .context("Local transfer regression timed out")?
 }
 
+#[tokio::test]
+async fn orphan_share_intent_is_not_inherited_by_a_new_download() -> Result<()> {
+    let root = TempDir::new()?;
+    let seed = TransferSession::start(config(root.path(), "seed")).await?;
+    let source = root.path().join("clip.bin");
+    tokio::fs::write(&source, content(65_537)).await?;
+    let shared = seed.share(&source, vec![]).await?;
+    let cfg = config(root.path(), "client");
+    tokio::fs::create_dir_all(&cfg.state_dir).await?;
+    tokio::fs::write(
+        cfg.state_dir.join("explicit-shares.json"),
+        serde_json::to_vec(&[&shared.infohash])?,
+    )
+    .await?;
+    let session = TransferSession::start(cfg).await?;
+    let resolved = session
+        .resolve(
+            TorrentInput::Bytes(shared.torrent_bytes().to_vec()),
+            vec![],
+            Duration::from_secs(2),
+        )
+        .await?;
+    assert!(session.is_explicit_share(&shared.infohash));
+    let id = session.download(&resolved, None).await?;
+    assert!(!session.is_explicit_share(&id));
+    assert!(seed.is_explicit_share(&id));
+    session.stop().await;
+    seed.stop().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn state_lock_invalid_inputs_and_existing_destinations_are_safe() -> Result<()> {
     timeout(Duration::from_secs(30), async {
