@@ -15,6 +15,14 @@ Fork PRs #1 to #7 merged together on top of fork revision `6d41c99`. The section
 - **macOS desktop build** (Akira, Apple Silicon) at `cf48f7b`: `scripts/package-macos.sh --no-dmg --force` built a signed `Flick.app` in 353 s, and `scripts/package-macos.sh --verify` passed.
 - **Not run:** the test suite on macOS for the combined revision, and interactive playback.
 
+### The in-app server starts without waiting for itself on 2026-12-26
+
+While it starts, the in-app server asks its transfer backend for the current transfers and waits up to 5 seconds. The desktop app started the task that answers only after the server had started, so with downloads from other Flicks allowed every start took the full 5 seconds. The answering task now starts first, and stops again if the server fails to start.
+
+- **Unit tests** (Linux, 40 threads, Rust 1.100.1): `turning_downloads_on_restarts_a_server_that_started_without_them` now also requires the restart to take less than 4 seconds. Without the fix it fails after 5.01 s. With it the whole test takes 0.07 s, and `paired_flicks_download_through_the_window_worker_from_a_loopback_seed` 4.8 s instead of 9.8 s.
+- `scripts/validate-merge.sh` passed with 1,004 tests, 0 failed, and 60 ignored, and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- **Not run:** the running app, macOS, and Windows.
+
 ### Formatting the fork's desktop sources on 2026-12-26
 
 All seven Native builds runs on the fork from 2026-11-29 to 2026-12-21 failed. Every desktop (Rust) job that got a runner stopped at `cargo fmt --all -- --check`, so none reached lint or tests. `cargo fmt --all` changed eight files.
