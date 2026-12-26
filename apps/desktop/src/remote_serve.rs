@@ -568,18 +568,15 @@ async fn serve(
             .browsers
             .then_some(flick_remote::tls::Certificate::Tailscale),
     };
-    let server = match Server::start(config).await {
-        Ok(server) => server,
-        Err(error) => return send(ServeStatus::Failed(format!("{error:#}"))),
-    };
+    // Answering starts before the server does: the server asks for the
+    // transfers while it starts, and would wait out its limit for them.
+    let tap = transfers.as_ref().and_then(|setup| setup.tap.clone());
+    let attached = backend.clone();
     let answering = match (transfers, backend, requests) {
         (Some(setup), Some(backend), Some(requests)) => {
-            // The server made the salt; the same one names its videos.
+            // The server loads the same salt, which names its videos.
             match Salt::load_or_create(&state_dir) {
                 Ok(salt) => {
-                    if let Some(tap) = &setup.tap {
-                        let _ = tap.send(backend.clone());
-                    }
                     let keeping = capabilities.map(|capabilities| {
                         tokio::spawn(keep_capabilities(setup.gate.clone(), capabilities))
                     });
@@ -600,6 +597,16 @@ async fn serve(
         }
         _ => None,
     };
+    let server = match Server::start(config).await {
+        Ok(server) => server,
+        Err(error) => {
+            stop_answering(answering).await;
+            return send(ServeStatus::Failed(format!("{error:#}")));
+        }
+    };
+    if let (Some(tap), Some(backend), true) = (tap, attached, answering.is_some()) {
+        let _ = tap.send(backend);
+    }
     let listen = server.addr();
     let web = server
         .web()
@@ -625,13 +632,25 @@ async fn serve(
     .await;
     tracing::info!("Stopping the in-app remote library server");
     server.shutdown().await;
-    if let Some((answering, keeping)) = answering {
-        answering.abort();
-        let _ = answering.await;
-        if let Some(keeping) = keeping {
-            keeping.abort();
-            let _ = keeping.await;
-        }
+    stop_answering(answering).await;
+}
+
+/// The task answering transfer commands, and the one keeping the backend's
+/// capabilities current.
+type Answering = (
+    tokio::task::JoinHandle<()>,
+    Option<tokio::task::JoinHandle<()>>,
+);
+
+async fn stop_answering(answering: Option<Answering>) {
+    let Some((answering, keeping)) = answering else {
+        return;
+    };
+    answering.abort();
+    let _ = answering.await;
+    if let Some(keeping) = keeping {
+        keeping.abort();
+        let _ = keeping.await;
     }
 }
 
@@ -1844,8 +1863,16 @@ mod tests {
             download_dir: Some(dir.path().join("Remote Downloads")),
             share_roots: vec![],
         };
+        let restarted = Instant::now();
         serve.set_transfer_settings(settings.clone());
         let backend = started_backend(&mut serve, &taps);
+        // The server asks for the transfers while it starts. Unanswered,
+        // that question alone takes its whole 5 seconds.
+        assert!(
+            restarted.elapsed() < Duration::from_secs(4),
+            "starting took {:?}",
+            restarted.elapsed()
+        );
         let ServeStatus::Running { pairing: again, .. } = serve.status().clone() else {
             unreachable!()
         };
