@@ -6,6 +6,14 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### All compute savings merged on 2026-12-26
+
+Fork PRs #1 to #7 merged together on top of fork revision `6d41c99`. The sections dated 2026-12-26 below describe each change.
+
+- **Backend and unit tests on Linux** (Tenderli, Rust 1.99.0): `scripts/validate-merge.sh` at `66911a0` passed with 1,004 tests, 0 failed, and 60 ignored, and `cargo check --locked --release --package flick` passed.
+- **Lint and format:** `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --all -- --check` passed.
+- **Not run here:** a macOS desktop build of the combined revision, and interactive playback.
+
 ### Formatting the fork's desktop sources on 2026-12-26
 
 All seven Native builds runs on the fork from 2026-11-29 to 2026-12-21 failed. Every desktop (Rust) job that got a runner stopped at `cargo fmt --all -- --check`, so none reached lint or tests. `cargo fmt --all` changed eight files.
