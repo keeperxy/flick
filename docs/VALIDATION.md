@@ -6,6 +6,19 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Playback, transfer and client fixes on 2026-12-27
+
+The audit started at `5a1e0c7`. All transfer tests used generated fixtures and local peers. No public trackers or DHT were used.
+
+- On Tenderli (Linux), `FLICK_AUDIO=null scripts/validate-merge.sh` passed at `606fdce` with 1,022 tests passed and 60 ignored. At `1229ce3` and the final source revision `72d4a83`, the same command passed 1,024 tests with 60 ignored and zero failures. The final source hash was `76b7a1cfa33f6f0c1053f5af7f9836e93b184854`. The script runs formatting, the debug test build, all-target tests, and `cargo check --locked --release --package flick`. The last step checks the release profile without producing a release executable.
+- New regression cases cover unreadable settings and saved progress, a late listing reply after server removal, replacement of a password-protected listener on the same port, stale subtitle hash replies, disabled Cast captions, UTF-16 and Windows-1252 sidecars, and downloads following a cancelled share. All 85 catalogs contain the 56 new keys, with matching placeholders and unchanged prior entries.
+- Mac2D2 passed `FLICK_AUDIO=null cargo test --locked --features runtime-shaders --all-targets --no-fail-fast` at `f36f04d` (1,016 passed, 73 ignored). The desktop-only run with `--package flick` passed at `606fdce` (717 passed, 69 ignored) and `a6b184f` (718 passed, 69 ignored). At `72d4a83` the local-only transfer suite (`cargo test --locked -p flick-torrent --test transfers`) passed all 10 tests on both Mac2D2 and Tenderli. Xcode built Flick and FlickTV for the generic iOS and tvOS Simulator destinations described in the iOS README. These were build checks.
+- In an isolated Swift 6.2 Linux container, `swiftc -parse` accepted the changed Swift files. A separate harness used the shared subtitle parser with a Linux string-localization shim and checked Windows-1252, UTF-16, ASS override removal and timing boundaries.
+- Website checks passed with Node 24, including the two player tests, player and brand checks, strict TypeScript for the changed scripts and an offline Astro build of three pages. GitHub metadata was unavailable by design. An isolated jsdom harness exercised search composition and focus, show and episode labels, sign-out, volume, speed controls, HLS recovery, pending resume across quality and audio changes and incomplete downloads.
+- ShellCheck passed for the Linux and macOS package scripts and their tests, plus the launchd installer. Packaging tests used stand-ins for the builds. The Linux test ran offline in Debian with real tar and dpkg-deb, a custom Cargo target, runtime fallback and eight notices. The macOS test covered a missing BD-J notice. A simulated Darwin run round-tripped special characters through the launchd plist. PyYAML parsed all workflows and the changed path filters were checked.
+
+These checks did not exercise real playback, interactive accessibility, physical discs or Cast devices, signed packages, a Windows build, an Android build or end-to-end mobile use. The catalog checks verify structure and placeholders. They do not establish native-speaker review of every translation.
+
 ### All tool call savings merged on 2026-12-26
 
 Fork PRs #8 to #11 merged together on top of fork revision `9ac283d`. The sections for each change are below.
