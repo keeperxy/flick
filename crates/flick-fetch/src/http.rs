@@ -31,6 +31,9 @@ impl std::error::Error for WebPage {}
 /// Failed attempts without retained progress, or discarded prefixes, before giving up.
 const ATTEMPTS: u32 = 5;
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
+/// The first retry waits twice this long, and each later one twice as long again.
+/// Tests retry against loopback servers, so they need the order, not the wait.
+const BACKOFF_BASE_MS: u64 = if cfg!(test) { 5 } else { 500 };
 
 pub(crate) fn client() -> Result<reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -859,7 +862,7 @@ async fn transfer(
 }
 
 async fn backoff(failures: u32, cancel: &CancellationToken) -> Result<()> {
-    let delay = Duration::from_millis(500 << failures.min(5));
+    let delay = Duration::from_millis(BACKOFF_BASE_MS << failures.min(5));
     tokio::select! {
         _ = cancel.cancelled() => Err(Cancelled.into()),
         _ = tokio::time::sleep(delay) => Ok(()),
