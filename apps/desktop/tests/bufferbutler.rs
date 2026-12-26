@@ -76,7 +76,11 @@ fn spawn_test_server(
     reply_fn: impl Fn(&Value) -> Value + Send + Sync + 'static,
     fail_first: usize,
 ) -> (String, Arc<Mutex<ServerState>>, tokio::runtime::Runtime) {
-    spawn_delayed_test_server(token, move |event| (Duration::ZERO, reply_fn(event)), fail_first)
+    spawn_delayed_test_server(
+        token,
+        move |event| (Duration::ZERO, reply_fn(event)),
+        fail_first,
+    )
 }
 
 fn spawn_delayed_test_server(
@@ -228,7 +232,12 @@ fn bridge_delivers_events_applies_start_position_skips_intro_and_resolves_eof_fr
         .prepare_skip(credits.generation, SkipKind::Credits, &playback)
         .expect("credits skip target");
     assert_eq!(credits_target, 1380.0);
-    client.confirm_skip(credits.generation, SkipKind::Credits, credits_target, &playback);
+    client.confirm_skip(
+        credits.generation,
+        SkipKind::Credits,
+        credits_target,
+        &playback,
+    );
 
     // EOF returns Pending first, then resolves Queue(S01E02) from the reply to `ended`.
     playback.position = 1420.0;
@@ -267,13 +276,11 @@ fn bridge_delivers_events_applies_start_position_skips_intro_and_resolves_eof_fr
             .iter()
             .any(|v| v["skipped"] == "intro" && v["seeking"] == true)
     );
-    assert!(
-        received.iter().any(|v| {
-            v["skipped"] == "credits"
-                && v["seeking"] == true
-                && v["position"].as_f64().is_some_and(|p| p >= 1380.0)
-        })
-    );
+    assert!(received.iter().any(|v| {
+        v["skipped"] == "credits"
+            && v["seeking"] == true
+            && v["position"].as_f64().is_some_and(|p| p >= 1380.0)
+    }));
 }
 
 #[test]
@@ -931,8 +938,9 @@ fn shutdown_retries_early_failed_in_flight_skip_within_budget() {
         .enable_all()
         .build()
         .unwrap();
-    let addr = rt.block_on(async move {
-        let app = Router::new().route(
+    let addr =
+        rt.block_on(async move {
+            let app = Router::new().route(
             "/playback",
             post(move |Json(body): Json<Value>| {
                 let credits_counter = credits_in_flight_srv.clone();
@@ -962,13 +970,13 @@ fn shutdown_retries_early_failed_in_flight_skip_within_budget() {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            addr
         });
-        addr
-    });
     let endpoint = format!("http://127.0.0.1:{}/playback", addr.port());
 
     let dir = tempfile::tempdir().unwrap();

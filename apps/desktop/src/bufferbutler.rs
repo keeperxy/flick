@@ -277,13 +277,19 @@ fn bounded_marker(marker: Option<&Marker>, duration: f64, kind: SkipKind) -> Opt
     }
     match kind {
         SkipKind::Intro => (marker.end < duration).then_some(marker),
-        SkipKind::Credits => (marker.end <= duration && marker.start >= duration / 2.0).then_some(marker),
+        SkipKind::Credits => {
+            (marker.end <= duration && marker.start >= duration / 2.0).then_some(marker)
+        }
     }
 }
 
 /// Detects an explicit intro/opening or credits/ending chapter using the same
 /// word-boundary rules as BufferButler's IINA companion.
-pub fn chapter_marker(chapters: &[ChapterInfo<'_>], duration: f64, kind: SkipKind) -> Option<Marker> {
+pub fn chapter_marker(
+    chapters: &[ChapterInfo<'_>],
+    duration: f64,
+    kind: SkipKind,
+) -> Option<Marker> {
     if chapters.is_empty() || !duration.is_finite() || duration <= 0.0 {
         return None;
     }
@@ -344,9 +350,12 @@ fn matches_chapter_kind(title: &str, kind: SkipKind) -> bool {
         SkipKind::Intro => tokens
             .iter()
             .any(|t| matches!(t.as_str(), "intro" | "opening" | "op")),
-        SkipKind::Credits => tokens
-            .iter()
-            .any(|t| matches!(t.as_str(), "credits" | "ending" | "outro" | "ed" | "abspann")),
+        SkipKind::Credits => tokens.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "credits" | "ending" | "outro" | "ed" | "abspann"
+            )
+        }),
     }
 }
 
@@ -409,7 +418,9 @@ impl ActiveFile {
             return None;
         }
         let intro = bounded_marker(self.server_intro.as_ref(), self.duration, SkipKind::Intro)
-            .or_else(|| bounded_marker(self.chapter_intro.as_ref(), self.duration, SkipKind::Intro));
+            .or_else(|| {
+                bounded_marker(self.chapter_intro.as_ref(), self.duration, SkipKind::Intro)
+            });
         if let Some(marker) = intro
             && self.position >= marker.start
             && self.position < marker.end
@@ -677,7 +688,8 @@ async fn run_worker(
                     Closed,
                 }
                 let result = {
-                    let send_fut = post_event(&client, &item.config, &item.payload, REQUEST_TIMEOUT);
+                    let send_fut =
+                        post_event(&client, &item.config, &item.payload, REQUEST_TIMEOUT);
                     tokio::pin!(send_fut);
                     loop {
                         tokio::select! {
@@ -1055,7 +1067,12 @@ impl BufferButlerClient {
         self.worker.as_ref()
     }
 
-    fn emit(&mut self, event: &'static str, seeking: bool, skipped: Option<&'static str>) -> Option<u64> {
+    fn emit(
+        &mut self,
+        event: &'static str,
+        seeking: bool,
+        skipped: Option<&'static str>,
+    ) -> Option<u64> {
         let config = self.config.clone()?;
         let current = self.current.as_ref()?;
         self.sequence = self.sequence.wrapping_add(1);
@@ -1227,10 +1244,7 @@ impl BufferButlerClient {
                     current.skip_pending_end = None;
                 }
 
-                if watching
-                    && !scrubbing
-                    && current.last_progress_sent.elapsed() >= POLL_INTERVAL
-                {
+                if watching && !scrubbing && current.last_progress_sent.elapsed() >= POLL_INTERVAL {
                     current.last_progress_sent = Instant::now();
                     should_poll_progress = true;
                 }
@@ -1302,11 +1316,9 @@ impl BufferButlerClient {
             return (None, None);
         }
         current.marker_sequence = msg.sequence;
-        current.server_intro = msg
-            .reply
-            .intro
-            .as_ref()
-            .and_then(|m| validate_marker(m, &["introdb", "theintrodb", "manual"], SkipKind::Intro));
+        current.server_intro = msg.reply.intro.as_ref().and_then(|m| {
+            validate_marker(m, &["introdb", "theintrodb", "manual"], SkipKind::Intro)
+        });
         current.server_credits = msg
             .reply
             .credits
@@ -1363,7 +1375,12 @@ impl BufferButlerClient {
 
     /// Called right after a user-initiated or BufferButler-directed seek so
     /// BufferButler does not credit the jumped interval as watched playback.
-    pub fn on_seek(&mut self, target_position: f64, state: &PlaybackState<'_>, user_initiated: bool) {
+    pub fn on_seek(
+        &mut self,
+        target_position: f64,
+        state: &PlaybackState<'_>,
+        user_initiated: bool,
+    ) {
         if let Some(current) = &mut self.current {
             if user_initiated {
                 current.manual_seek_seen = true;
@@ -1561,12 +1578,30 @@ mod tests {
     #[test]
     fn chapter_detection_matches_op_ed_and_skips_post_credits() {
         let chapters = [
-            ChapterInfo { title: "Prologue", time: 0.0 },
-            ChapterInfo { title: "OP", time: 90.0 },
-            ChapterInfo { title: "Part A", time: 180.0 },
-            ChapterInfo { title: "Episode Stop", time: 600.0 },
-            ChapterInfo { title: "ED", time: 1290.0 },
-            ChapterInfo { title: "Post-Credits Scene", time: 1380.0 },
+            ChapterInfo {
+                title: "Prologue",
+                time: 0.0,
+            },
+            ChapterInfo {
+                title: "OP",
+                time: 90.0,
+            },
+            ChapterInfo {
+                title: "Part A",
+                time: 180.0,
+            },
+            ChapterInfo {
+                title: "Episode Stop",
+                time: 600.0,
+            },
+            ChapterInfo {
+                title: "ED",
+                time: 1290.0,
+            },
+            ChapterInfo {
+                title: "Post-Credits Scene",
+                time: 1380.0,
+            },
         ];
         let intro = chapter_marker(&chapters, 1420.0, SkipKind::Intro).unwrap();
         assert_eq!(intro.start, 90.0);
@@ -1580,8 +1615,14 @@ mod tests {
 
         // Ending chapter that runs to EOF uses total duration.
         let to_eof = [
-            ChapterInfo { title: "Main", time: 0.0 },
-            ChapterInfo { title: "Abspann", time: 1320.0 },
+            ChapterInfo {
+                title: "Main",
+                time: 0.0,
+            },
+            ChapterInfo {
+                title: "Abspann",
+                time: 1320.0,
+            },
         ];
         let eof_credits = chapter_marker(&to_eof, 1420.0, SkipKind::Credits).unwrap();
         assert_eq!(eof_credits.start, 1320.0);
@@ -1589,8 +1630,14 @@ mod tests {
 
         // Early chapter named "Credits" before midpoint must not skip story content.
         let early = [
-            ChapterInfo { title: "Credits", time: 30.0 },
-            ChapterInfo { title: "Act 1", time: 120.0 },
+            ChapterInfo {
+                title: "Credits",
+                time: 30.0,
+            },
+            ChapterInfo {
+                title: "Act 1",
+                time: 120.0,
+            },
         ];
         assert!(chapter_marker(&early, 1420.0, SkipKind::Credits).is_none());
     }
