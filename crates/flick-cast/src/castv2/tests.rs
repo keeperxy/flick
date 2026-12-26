@@ -431,15 +431,26 @@ async fn unanswered_heartbeat_closes_the_session() {
     })
     .await;
 
-    let session = CastSession::connect(&device).await.unwrap();
+    assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(5));
+    // The session closes on the second beat, which at the shipped interval
+    // takes ten seconds. A shorter one checks the same steps.
+    let heartbeat = Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    let session = CastSession::connect_address(device.address, heartbeat)
+        .await
+        .unwrap();
     let mut updates = session.subscribe();
     timeout(
-        HEARTBEAT_INTERVAL * 3,
+        Duration::from_secs(15),
         updates.wait_for(|status| !status.connected),
     )
     .await
     .unwrap()
     .unwrap();
+    assert!(
+        started.elapsed() >= heartbeat * 2,
+        "closed before the second beat"
+    );
     assert!(
         session
             .status()

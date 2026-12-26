@@ -122,6 +122,7 @@ struct Pending {
 
 pub(super) async fn start(
     address: SocketAddr,
+    heartbeat: Duration,
 ) -> Result<(mpsc::Sender<Command>, watch::Receiver<CastStatus>)> {
     let socket = timeout(HANDSHAKE_TIMEOUT, connect_tls(address))
         .await
@@ -141,6 +142,7 @@ pub(super) async fn start(
         pending: HashMap::new(),
         available_app: None,
         app: None,
+        heartbeat,
         unanswered_ping: false,
     };
     tokio::spawn(async move {
@@ -219,6 +221,8 @@ struct Worker {
     pending: HashMap<u32, Pending>,
     available_app: Option<App>,
     app: Option<App>,
+    /// How often a PING goes out; [`HEARTBEAT_INTERVAL`] outside tests.
+    heartbeat: Duration,
     unanswered_ping: bool,
 }
 
@@ -226,7 +230,7 @@ impl Worker {
     async fn run(&mut self) -> Result<()> {
         self.send(PLATFORM, CONNECTION, &json!({"type": "CONNECT"}))
             .await?;
-        let mut heartbeat = interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
+        let mut heartbeat = interval_at(Instant::now() + self.heartbeat, self.heartbeat);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
         loop {
