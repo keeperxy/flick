@@ -121,6 +121,15 @@ impl ControlHandle {
         Ok(())
     }
 
+    /// Release the listening socket before binding its replacement.
+    pub async fn stop_listening(&mut self) {
+        self.stopped.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+
     /// Returns the oldest pending command, or `None` if the queue is empty.
     ///
     /// The queue holds 64 commands. Further requests receive HTTP 503 until

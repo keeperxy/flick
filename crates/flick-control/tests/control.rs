@@ -202,6 +202,17 @@ async fn authentication_and_public_health() -> Result<()> {
 }
 
 #[tokio::test]
+async fn password_change_releases_the_same_port_before_rebinding() -> Result<()> {
+    let mut previous = ControlServer::start(options(PASSWORD)).await?;
+    let mut changed = options("test-replacement");
+    changed.bind = previous.local_addr();
+    previous.stop_listening().await;
+    let replacement = ControlServer::start(changed).await?;
+    assert_eq!(previous.local_addr(), replacement.local_addr());
+    replacement.shutdown().await
+}
+
+#[tokio::test]
 async fn empty_password_is_rejected() {
     let error = ControlServer::start(options(""))
         .await

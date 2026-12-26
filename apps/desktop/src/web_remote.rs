@@ -74,6 +74,12 @@ impl WebRemote {
         })
     }
 
+    pub fn stop_listening(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.block_on(self.handle.stop_listening());
+        }
+    }
+
     pub fn port(&self) -> u16 {
         self.handle.local_addr().port()
     }
