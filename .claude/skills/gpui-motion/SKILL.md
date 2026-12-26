@@ -115,55 +115,7 @@ Opacity multiplies into an element's shadow, so a fading panel's shadow fades wi
 
 ## 3. Strong curves
 
-Put these in the desktop crate's `motion.rs`. Create it in the first change that needs it, and check whether it exists first. The function matches CSS `cubic-bezier()`; it was checked against CSS reference values (`ease` at 0.5 is 0.8024).
-
-```rust
-/// CSS-style `cubic-bezier(x1, y1, x2, y2)` as a GPUI easing function.
-/// Clamped, because GPUI asserts eased values stay within 0..=1.
-pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 + Clone {
-    let (cx, cy) = (3.0 * x1, 3.0 * y1);
-    let (bx, by) = (3.0 * (x2 - x1) - cx, 3.0 * (y2 - y1) - cy);
-    let (ax, ay) = (1.0 - cx - bx, 1.0 - cy - by);
-    move |x: f32| {
-        if x <= 0.0 {
-            return 0.0;
-        }
-        if x >= 1.0 {
-            return 1.0;
-        }
-        let sample_x = |t: f32| ((ax * t + bx) * t + cx) * t;
-        let slope_x = |t: f32| (3.0 * ax * t + 2.0 * bx) * t + cx;
-        // Newton-Raphson first, then bisection where the slope is flat.
-        let mut t = x;
-        for _ in 0..8 {
-            let error = sample_x(t) - x;
-            let slope = slope_x(t);
-            if error.abs() < 1e-5 || slope.abs() < 1e-6 {
-                break;
-            }
-            t -= error / slope;
-        }
-        if !(0.0..=1.0).contains(&t) || (sample_x(t) - x).abs() >= 1e-5 {
-            let (mut lo, mut hi) = (0.0f32, 1.0f32);
-            t = x;
-            for _ in 0..40 {
-                let value = sample_x(t);
-                if (value - x).abs() < 1e-5 {
-                    break;
-                }
-                if value < x { lo = t } else { hi = t }
-                t = (lo + hi) / 2.0;
-            }
-        }
-        (((ay * t + by) * t + cy) * t).clamp(0.0, 1.0)
-    }
-}
-
-/// Entering and exiting UI: starts fast, settles gently.
-pub fn ease_out() -> impl Fn(f32) -> f32 + Clone { cubic_bezier(0.23, 1.0, 0.32, 1.0) }
-/// Moving or resizing something already on screen.
-pub fn ease_in_out() -> impl Fn(f32) -> f32 + Clone { cubic_bezier(0.77, 0.0, 0.175, 1.0) }
-```
+Use `cubic_bezier`, `ease_out`, `ease_in_out` and `ease` from `apps/desktop/src/motion.rs`. The module also provides `Shift`, `enter`, `exit` and `Delayed`.
 
 Keep durations as named constants in `motion.rs` next to the curves, not as literals at call sites, so the seven styles share one timing language.
 
@@ -220,28 +172,7 @@ While `Closing`, draw the element with `("player-panel-out", generation)` and `|
 
 ### Interruptible fade
 
-GPUI's IDs restart from 0, so for anything that can reverse mid-flight (the HUD, hover chrome, picture-in-picture controls), keep the value yourself:
-
-```rust
-struct Fade { from: f32, to: f32, start: Instant, duration: Duration }
-
-impl Fade {
-    fn value(&self, ease: impl Fn(f32) -> f32) -> f32 {
-        let t = (self.start.elapsed().as_secs_f32() / self.duration.as_secs_f32()).min(1.0);
-        self.from + (self.to - self.from) * ease(t)
-    }
-    fn running(&self) -> bool { self.start.elapsed() < self.duration }
-    /// Retarget from wherever the fade is now, so reversing never blinks.
-    fn retarget(&mut self, to: f32, duration: Duration, ease: impl Fn(f32) -> f32) {
-        self.from = self.value(ease);
-        self.to = to;
-        self.start = Instant::now();
-        self.duration = duration;
-    }
-}
-```
-
-In `render`, apply `.opacity(fade.value(…))`, and call `window.request_animation_frame()` only while `fade.running()`. This is the shared building block; put it in `motion.rs` with tests for `value` and `retarget`.
+For reversible transitions, store a `Fade` from `motion.rs`. Retarget it on state changes. In `render`, use `.opacity(fade.frame(window))` so redraws stop once the fade finishes.
 
 ### Groups
 

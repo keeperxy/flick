@@ -212,8 +212,6 @@ Each paired server has its own section in the library, and its videos play like 
 
 To pair by pasting, run `flick-serve --print-pairing` on the server and copy the `flick-remote://…` string. In Flick, open **Settings → Sharing & Remote**, find **Remote Libraries**, choose **Add Server…**, paste the string, and choose **Add**. Each paired server has a row with its address and status: Online with its number of videos, Offline, or Wrong token. The row can rename the server, refresh it, change its default quality, turn [automatic quality](#automatic-quality) off, and remove it. The token is saved in `settings.json`; treat the pairing string like a password.
 
-The features below (finding Flicks, pairing codes, automatic quality, Continue Watching across machines, Keep on this Mac, Wake, audio tracks in transcodes, queued downloads, and notifications) are covered by unit and loopback tests, and the server side was checked with `curl` on a real Tailscale address. None of them has been used from the app's own screens or from a second machine yet; see [validation](VALIDATION.md#remote-library-polish-on-2026-11-11).
-
 ### Finding Flicks and pairing by code
 
 **Add Server…** and the first setup screen search your tailnet for Flicks. They ask Tailscale for the machines on it and list each one that answers on Flick's port, by its name, with its Tailscale name and address. A Flick already paired says **Paired**; one whose owner has a code open says "showing a pairing code". **Search Again** repeats the search. If nothing answers, the list says that Tailscale must be running on this computer and the other Flick must be sharing its library on Tailscale.
@@ -286,9 +284,7 @@ Flick shows a system notification when a torrent or link download it is followin
 
 ## Downloading to another machine
 
-A paired machine that allows it can run downloads for you. From the MacBook, start a torrent or a link download on the Mac mini: it uses the Mac mini's disk and connection, and the finished video joins the Mac mini's library, where every paired Flick sees it. The design is in [the remote downloads plan](REMOTE_DOWNLOADS_PLAN.md).
-
-This has been checked with loopback tests and with `curl` against a real Tailscale address. It has not yet been used from a second machine; see [validation](VALIDATION.md#download-to-another-machine-and-onboarding-on-2026-11-10).
+A paired machine that allows it can run downloads for you. From the MacBook, start a torrent or a link download on the Mac mini: it uses the Mac mini's disk and connection, and the finished video joins the Mac mini's library, where every paired Flick sees it. See [server permissions](REMOTE.md#accepting-downloads-from-other-flicks).
 
 **On the machine that keeps the files.** Nothing is accepted until its owner allows it:
 

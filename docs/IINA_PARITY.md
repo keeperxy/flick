@@ -33,7 +33,7 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | Timeline thumbnail preview | Have | |
 | Aspect ratio override | Have | Default, 16:9, 4:3, 16:10, 2.35:1, 1:1. |
 | Crop | Partial | Presets to 16:9, 4:3, 2.35:1, 1:1, and 9:16; no crop box to draw. |
-| Rotate, flip, and mirror | Have | Rotation metadata, such as a phone video's, is turned upright too; see the findings below. |
+| Rotate, flip, and mirror | Have | Rotation metadata, such as a phone video's, is turned upright too. |
 | Deinterlace | Have | |
 | Equalizer: brightness, contrast, saturation, gamma, hue | Have | libmpv's own controls on the GPU on macOS and Wayland; FFmpeg `eq` and `hue` filters with the software renderer elsewhere. |
 | Custom video filters | Have | Settings › Advanced › Video filters, in mpv's syntax. |
@@ -88,17 +88,3 @@ Flick runs on macOS, Windows, and Linux, and IINA only on macOS, so some IINA fe
 | Plugins | Have | mpv's Lua and JavaScript scripts, in Settings › Advanced, rather than IINA's own plugin API. |
 | Translations | Not planned yet | Every string in Flick is English, written in code; translating needs a string catalog first. |
 | Touch Bar | Not planned | Apple no longer makes Macs with one. |
-
-## What changed in this work
-
-Before this work Flick had the core player, the library, and picture in picture. It added, in order of the tables above: repeat, going to a typed time, scrolling for volume and seeking, the seek step and exact seeking, the queue with chapters, streaming links, `flick://` links, the Video panel (aspect ratio, crop presets, rotation, flip, mirror, deinterlace, color), custom filters, screenshots to a file or the clipboard, Live Text, media information, external audio, output devices, a volume ceiling, the audio equalizer, ReplayGain, Spatial Audio, matching subtitles, subtitle delay, a second subtitle track, subtitle font and styling, keeping the display awake, media keys and Now Playing, the macOS menu bar, float on top, window sizes, keymaps, the controls layout, and log files.
-
-Repeat, the subtitle delay, the second subtitle track, and the Video panel last until another video opens; reopening the same video, or a quality switch on a remote video, keeps them. The equalizer and everything in Settings stay.
-
-## Findings while comparing
-
-**Videos with rotation metadata crashed Flick.** `vo_libmpv` declares `VO_CAP_ROTATE90`, so mpv never inserts its own rotation filter and sizes the picture as if turned, but the software renderer Flick uses (`libmpv_sw.c`) does not rotate. On the first frame of a phone video, libmpv aborted the whole process: `Assertion failed: (x1 <= img->w && y1 <= img->h), function mp_image_crop`. The poster worker hit the same abort when such a video joined the library. Every player now runs with `video-rotate=no`, and Flick turns the picture with a `transpose` filter from the video track's `demux-rotation`, together with the user's own turns. A clip tagged with `ffmpeg -display_rotation:v:0 90` now plays upright as 720×1280.
-
-**The display could sleep during playback.** mpv's own windows hold off display sleep (`stop-screensaver`), but `vo_libmpv` has no screensaver handling, so Flick has to do it itself, and nothing did.
-
-**The equalizer properties did nothing in Flick.** `brightness`, `contrast`, and the others are applied by mpv's GPU output, not by the software renderer, so the Video panel used FFmpeg filters. Since GPU presentation on macOS ([plan](PLAN.md) item 13, `gpu_present.rs`), the properties, rotation, and crop are libmpv's own there, at no CPU cost, as they are on Wayland (`wayland_video.rs`); Windows and X11 keep the filters.

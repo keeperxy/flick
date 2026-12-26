@@ -77,9 +77,7 @@ Exactly one complete notarization set, or none, must be present. Partial or conf
 
 ### How Flick finds the bundled libmpv
 
-`library_candidates()` in `apps/desktop/src/playback.rs` tries, in order: the bare names `libmpv.2.dylib`, `libmpv.1.dylib`, and `libmpv.dylib`; the same names beside the executable; `../Frameworks/` from the executable; and finally `/opt/homebrew/lib` and `/usr/local/lib`. `FLICK_MPV_LIBRARY` replaces the whole list.
-
-Apple documents that the hardened runtime makes dyld ignore `DYLD_*` variables. dyld is also expected to restrict a bare-name `dlopen` to the fallback directory `/usr/lib` in such a process. If so, the bundled copy is found before the Homebrew paths. That restriction comes from dyld's handling of restricted processes, not from Apple's documentation, and it has not been observed for Flick. On an Intel Mac with Homebrew mpv in `/usr/local/lib`, a process without the hardened runtime could load that copy first. With a Developer ID signature, library validation would reject Homebrew's ad-hoc-signed copy, and the loader would move on. `apps/desktop/src/playback.rs` was not changed. Listing `../Frameworks` first on macOS would remove the ambiguity; that is a small follow-up. CI proves the bundled copy loads by hiding Homebrew's libraries before running the smoke test.
+If `FLICK_MPV_LIBRARY` is set, Flick tries only that path. Otherwise, for each of `libmpv.2.dylib`, `libmpv.1.dylib` and `libmpv.dylib`, it checks `../Frameworks` and then the executable's directory. It next tries the bare names, then `/opt/homebrew/lib` and `/usr/local/lib`. See `library_candidates()` in `apps/desktop/src/playback.rs`.
 
 ### How Flick finds the bundled FFmpeg
 
@@ -124,8 +122,6 @@ Every binary is signed with the hardened runtime, which notarization requires. T
 ## Document types
 
 `Info.plist` declares Flick as an alternate viewer for every video type that `crates/flick-core/src/library.rs` accepts and for `.torrent` files. Types with system identifiers use `LSItemContentTypes`. MKV, WebM, FLV, OGV, VOB, and the MPEG transport streams also have an extension list, because some macOS versions lack identifiers for them. The rank is `Alternate`, so Flick appears under Open With without taking over existing defaults.
-
-Flick does not yet handle macOS's open-documents event. GPUI 0.2.2 delivers it through `App::on_open_urls`, which `apps/desktop/src/main.rs` does not register. Choosing Flick in Open With therefore launches it without opening the file. Paths given on the command line work. Handling this requires a change in `apps/desktop/src/main.rs`.
 
 ## Licenses and what the bundle ships
 

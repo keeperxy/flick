@@ -1,8 +1,8 @@
 # Serving a Flick library from a Mac mini
 
-`flick-serve` is a headless server for a machine that keeps the storage, such as a Mac mini. Another Flick on the same [Tailscale](https://tailscale.com) network can browse its library and stream the original files from it. Files are not copied. The design is in [the remote library plan](REMOTE_PLAN.md).
+`flick-serve` is a headless server for a machine that keeps the storage, such as a Mac mini. Another Flick on the same [Tailscale](https://tailscale.com) network can browse its library and stream the original files from it. Files are not copied.
 
-**Status:** the server, this tool, the quality tiers, and the desktop side (pairing in **Settings → Sharing & Remote → Remote Libraries**, a library section per server, playback, subtitles, and the quality picker) are implemented and covered by loopback tests; the server was checked on a real Tailscale address, including from the desktop app's own "Share my library on Tailscale" switch (see [validation](VALIDATION.md#remote-library-integration-and-quality-tiers-on-2026-11-10)), and played from a MacBook (see [validation](VALIDATION.md#remote-playback-from-the-macbook-pro-on-2026-11-10)). Accepting downloads from paired Flicks is implemented, covered by loopback tests, and checked with `curl` on a real Tailscale address; it has not been used from a second machine yet (see [validation](VALIDATION.md#download-to-another-machine-and-onboarding-on-2026-11-10)). `hello`, pairing codes, wake info, `resume` and `audio_tracks` in the listing, `?audio=` tiers, and `status` and `pair-code` were checked with `curl` against the launchd agent on the Mac mini (see [validation](VALIDATION.md#remote-library-polish-on-2026-11-11)); no other Flick has paired by code or sent Wake to it yet. You can also check the server with `curl` or stock `mpv`, as shown below.
+Original quality streams source bytes, preserving tracks and HDR metadata without server-side encoding. The tailnet encrypts the HTTP connection with WireGuard. Pairing tokens also work on loopback and let the owner control access independently of tailnet identity. See [validation](VALIDATION.md) for tested configurations.
 
 ## What it does, and what it never does
 
@@ -96,7 +96,9 @@ With no server running it prints `{"running":false,…}` and exits with status 1
 
 ### Accepting downloads from other Flicks
 
-By default the server is read-only. With `--allow-downloads`, paired Flicks may also start torrents here, follow and control them, and play them while they download. The design is in [the remote downloads plan](REMOTE_DOWNLOADS_PLAN.md).
+By default the server is read-only. With `--allow-downloads`, paired Flicks may also start torrents here, follow and control them, and play them while they download.
+
+The server enforces permissions on each request and chooses the destination. Clients cannot override the owner’s bandwidth, discovery or seeding preferences. Sharing is restricted to configured roots. Deletion requires confirmation of the exact file list.
 
 ```sh
 flick-serve --folder /Volumes/Media/Films --allow-downloads --download-dir /Volumes/Media/Downloads

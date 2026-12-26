@@ -151,4 +151,4 @@ The shared crates:
 - `crates/flick-tags/src/`: `lib.rs` reads audio properties and embedded tags with Lofty and replaces files after a successful tag edit. `library.rs` groups tagged files into albums.
 - `apps/serve/src/main.rs`: the headless server, `flick-serve`.
 
-The [implementation plan](docs/PLAN.md) tracks what is built and what is planned.
+The [implementation plan](docs/PLAN.md) lists open acceptance checks and design constraints.

@@ -2,6 +2,8 @@
 
 The native transfer adapter and `flick-transfer` diagnostic are implemented. Desktop library search, torrent file selection, Downloads controls, completed-video import, and Sharing controls are implemented. This tool exercises the same adapter as those controls; it is not a remote API or an installed background service.
 
+Flick uses [librqbit](https://github.com/ikatson/rqbit) to select files and stream verified pieces in the Rust process. The [Torlink](https://github.com/baairon/torlink) integration considered during development required a separate Node runtime and served ordinary files without checking piece availability. The ported search adapters retain their [attribution](../THIRD_PARTY_NOTICES.md).
+
 The adapter pins librqbit 9.0.1, uses separate transfer state with an exclusive lock, resolves file metadata before download, supports selected files and pause/resume, and exposes completed files only after piece verification. New downloads get a directory named by infohash under the chosen destination. Existing unrelated destinations are refused. Removing a transfer and deleting its files are separate backend operations.
 
 ## Desktop transfer controls

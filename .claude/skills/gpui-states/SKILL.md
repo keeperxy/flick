@@ -11,11 +11,7 @@ For how a state *animates* in and out, use the `gpui-motion` skill. This skill d
 
 ## 1. One source of truth per operation
 
-Most of Flick's state bugs come from deriving what to show from flags that belong to other things:
-- **Searching while saying nothing matched.** "Searching online…" and "No matches" in the palette come from separate branches, so both can show while a search is still running.
-- **Empty while restoring.** Downloads shows its empty state while saved transfers are still being restored, because the empty branch ignores whether transfers are available yet.
-- **A failed open looks pending again.** A playback failure depends on the global, dismissible `self.error`. Dismissing the banner makes the failed open look like it's still loading.
-- **Two messages that contradict each other.** A first import shows "Adding videos…" above "No videos in your library yet".
+Derive the visible state from the operation itself. Keep restoring, searching and opening distinct from empty results and failures.
 
 The rule: **every async operation the UI shows owns one enum**, and rendering matches on it exhaustively:
 
