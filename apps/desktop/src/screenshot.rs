@@ -61,7 +61,9 @@ fn safe_title(title: &str) -> String {
     if cleaned.is_empty() {
         "Flick".to_owned()
     } else {
-        cleaned.to_owned()
+        cleaned[..cleaned.floor_char_boundary(200)]
+            .trim_end()
+            .to_owned()
     }
 }
 
@@ -112,6 +114,7 @@ mod tests {
             path(folder, "  ", 5., "png", |_| false),
             folder.join("Flick at 0.05.png")
         );
+        assert!(safe_title(&"🎞".repeat(80)).len() <= 200);
         let long = "x".repeat(200);
         let name = path(folder, &long, 5., "png", |_| false);
         assert_eq!(

@@ -14,7 +14,7 @@ use std::time::Duration;
 #[derive(Debug, PartialEq)]
 pub struct Request {
     /// The peer to call, or the local address to listen on.
-    pub address: SocketAddr,
+    pub address: (String, u16),
     pub listen: bool,
     pub stream_id: Option<String>,
     pub passphrase: Option<String>,
@@ -25,7 +25,11 @@ pub struct Request {
 /// libsrt's latency is in milliseconds.
 pub fn parse(url: &str) -> Result<Request> {
     // libsrt reads `srt://:port` as listening on every address.
-    let url = match url.strip_prefix("srt://:") {
+    let url = match url
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("srt://:"))
+        .map(|_| &url[7..])
+    {
         Some(rest) => format!("srt://0.0.0.0:{rest}"),
         None => url.to_owned(),
     };
@@ -49,15 +53,21 @@ pub fn parse(url: &str) -> Result<Request> {
             _ => {}
         }
     }
-    let host = parsed.host_str().unwrap_or_default();
+    if passphrase
+        .as_ref()
+        .is_some_and(|text| !(10..=79).contains(&text.len()))
+    {
+        bail!("An SRT passphrase must be 10 to 79 bytes long");
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or_default()
+        .trim_matches(['[', ']']);
     let address = if host.is_empty() || host == "0.0.0.0" {
         listen = true;
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))
+        (Ipv4Addr::UNSPECIFIED.to_string(), port)
     } else {
-        std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
-            .context("Could not find the SRT host")?
-            .next()
-            .context("The SRT host has no address")?
+        (host.to_owned(), port)
     };
     Ok(Request {
         address,
@@ -112,6 +122,11 @@ impl Drop for SrtRelay {
 }
 
 async fn relay(request: Request, port: u16) -> Result<()> {
+    let address = tokio::net::lookup_host(&request.address)
+        .await
+        .context("Could not find the SRT host")?
+        .next()
+        .context("The SRT host has no address")?;
     let mut builder = SrtSocket::builder();
     if let Some(latency) = request.latency {
         builder = builder.latency(latency);
@@ -121,12 +136,12 @@ async fn relay(request: Request, port: u16) -> Result<()> {
     }
     let mut socket = if request.listen {
         builder
-            .listen_on(request.address)
+            .listen_on(address)
             .await
             .context("Could not listen for the SRT stream")?
     } else {
         builder
-            .call(request.address, request.stream_id.as_deref())
+            .call(address, request.stream_id.as_deref())
             .await
             .context("Could not connect to the SRT stream")?
     };
@@ -151,7 +166,14 @@ mod tests {
         let request =
             parse("srt://127.0.0.1:9000?streamid=live/cam&passphrase=0123456789&latency=200")
                 .unwrap();
-        assert_eq!(request.address, "127.0.0.1:9000".parse().unwrap());
+        assert_eq!(request.address, ("127.0.0.1".into(), 9000));
+        assert_eq!(
+            parse("SRT://[::1]:9000").unwrap().address,
+            ("::1".into(), 9000)
+        );
+        assert!(parse("SRT://:9100").unwrap().listen);
+        assert!(parse("srt://example.invalid:9000?passphrase=short").is_err());
+        assert!(parse("srt://example.invalid:9000").is_ok());
         assert!(!request.listen);
         assert_eq!(request.stream_id.as_deref(), Some("live/cam"));
         assert_eq!(request.passphrase.as_deref(), Some("0123456789"));

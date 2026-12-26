@@ -786,6 +786,14 @@ fn clean_cache(
         metadata.is_dir() && !metadata.file_type().is_symlink(),
         "Cache must be a real directory"
     );
+    // Embedded covers have no on-demand decoder. Also protect legacy
+    // cover paths stored alongside disposable movie thumbnails.
+    let covers = retain
+        .into_iter()
+        .flatten()
+        .filter(|path| flick_tags::is_audio(path))
+        .filter_map(|path| poster_path(cache, path).ok())
+        .collect::<HashSet<_>>();
     let keep = retain.and_then(|sources| {
         sources
             .iter()
@@ -799,7 +807,7 @@ fn clean_cache(
     for entry in std::fs::read_dir(cache)? {
         let entry = entry?;
         let path = entry.path();
-        if !owned_cache_name(&path) || !entry.file_type()?.is_file() {
+        if covers.contains(&path) || !owned_cache_name(&path) || !entry.file_type()?.is_file() {
             continue;
         }
         let metadata = std::fs::symlink_metadata(&path)?;
@@ -883,6 +891,10 @@ fn save_png(target: &Path, frame: crate::playback::VideoFrame) -> Result<()> {
 }
 
 pub fn save_cover(cache: &Path, media: &Path, cover: &flick_tags::Cover) -> Result<PathBuf> {
+    // A concurrent library reconciliation may run before this import
+    // publishes its song list. Keep durable artwork outside the video LRU.
+    let directory = cache.join("covers");
+    let cache = directory.as_path();
     let target = poster_path(cache, media)?;
     if target.is_file() {
         return Ok(target);
@@ -928,7 +940,8 @@ mod tests {
         };
         let cache = root.path().join("thumbnails");
         let poster = save_cover(&cache, &media, &cover)?;
-        assert_eq!(poster, poster_path(&cache, &media)?);
+        assert_eq!(poster, poster_path(&cache.join("covers"), &media)?);
+        clean_cache(&cache, Some(&HashSet::new()), None)?;
         let loaded = image::open(poster)?;
         assert_eq!(loaded.width(), 32);
         assert_eq!(loaded.height(), 16);

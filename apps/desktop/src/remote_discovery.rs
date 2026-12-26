@@ -126,6 +126,8 @@ fn run_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<V
 
 #[derive(Deserialize)]
 struct Status {
+    #[serde(rename = "MagicDNSSuffix", default)]
+    dns_suffix: String,
     #[serde(rename = "Self")]
     this: Option<Node>,
     #[serde(rename = "Peer", default)]
@@ -145,14 +147,16 @@ struct Node {
     online: bool,
     #[serde(rename = "OS")]
     os: String,
-    /// Shared into this tailnet from another one; never probed.
+    #[serde(rename = "AltSharerUserID")]
+    sharer: u64,
+    /// The peer is on the receiving side of a share.
     #[serde(rename = "ShareeNode")]
     sharee: bool,
 }
 
 /// The peers in `tailscale status --json` output, without this machine,
 /// sorted by host name. A peer without an address is skipped, and so is a
-/// machine shared in from another tailnet (`ShareeNode`): it is not the
+/// machine shared in from another tailnet: it is not the
 /// owner's, so discovery does not knock on it.
 fn parse_status(json: &[u8]) -> Result<Vec<Peer>> {
     let status: Status =
@@ -162,7 +166,16 @@ fn parse_status(json: &[u8]) -> Result<Vec<Peer>> {
         .peers
         .unwrap_or_default()
         .into_values()
-        .filter(|node| !node.sharee)
+        .filter(|node| {
+            let suffix = status.dns_suffix.trim_end_matches('.');
+            let foreign = !suffix.is_empty()
+                && node
+                    .dns_name
+                    .trim_end_matches('.')
+                    .split_once('.')
+                    .is_some_and(|(_, domain)| !domain.eq_ignore_ascii_case(suffix));
+            !node.sharee && node.sharer == 0 && !foreign
+        })
         .filter_map(|node| {
             let ips = node_ips(&node);
             if ips.iter().any(|ip| own.contains(ip)) {
@@ -817,7 +830,7 @@ mod tests {
           "OS": "linux",
           "TailscaleIPs": ["100.77.1.2"],
           "Online": true,
-          "ShareeNode": true
+          "ShareeNode": false
         },
         "nodekey:bbbb": {
           "ID": "nB",

@@ -277,6 +277,7 @@ pub fn dvd_language() -> &'static str {
 fn iso_639_1(tag: &'static str) -> &'static str {
     match tag.split('-').next().unwrap_or_default() {
         "" => "en",
+        "nb" | "nn" => "no",
         "fil" => "tl",
         "ast" => "es",
         "fur" => "it",
@@ -313,6 +314,7 @@ fn select<'a>(preferences: impl IntoIterator<Item = &'a str>) -> Language {
                 .copied();
             let wanted = match primary {
                 "en" | "c" | "posix" => return Some(Language::English),
+                "zh" if rest.contains(&"hans") => "zh-hans",
                 "zh" if rest.contains(&"hant") || matches!(region, Some("tw" | "hk" | "mo")) => {
                     "zh-hant"
                 }
@@ -646,6 +648,8 @@ mod tests {
         assert_eq!(select(["eo-001", "pt-BR", "fr"]), Language::Portuguese);
         assert_eq!(select(["ja-JP"]), Language::Japanese);
         assert_eq!(select(["de_DE.UTF-8@euro"]), Language::German);
+        assert_eq!(select(["zh-Hans-HK"]), Language::Chinese);
+        assert_eq!(iso_639_1("nb-NO"), "no");
         assert_eq!(select(["zh-Hans-SG"]), Language::Chinese);
         assert_eq!(select(["zh_TW"]), Language::ChineseTraditional);
         assert_eq!(select(["zh-Hant-HK"]), Language::ChineseTraditional);

@@ -461,12 +461,14 @@ fn safe_component(name: &str, fallback: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| match c {
-            '/' | '\\' | ':' | '\0' => '-',
+            '/' | '\\' | ':' | '\0' | '?' | '"' | '*' | '<' | '>' | '|' => '-',
             c if c.is_control() => ' ',
             c => c,
         })
         .collect();
-    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_owned();
+    let cleaned = cleaned
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_owned();
     if cleaned.is_empty() {
         let fallback: String = fallback
             .chars()
@@ -480,7 +482,16 @@ fn safe_component(name: &str, fallback: &str) -> String {
     } else {
         // Keep names within common file system limits (255 bytes), leaving
         // room for " (2)": at most 200 bytes, cut on a character boundary.
-        truncate_bytes(&cleaned, 200).trim_end().to_owned()
+        let suffix = cleaned
+            .rfind('.')
+            .map(|at| &cleaned[at..])
+            .filter(|suffix| suffix.len() <= 20)
+            .unwrap_or_default();
+        let stem = &cleaned[..cleaned.len() - suffix.len()];
+        format!(
+            "{}{suffix}",
+            truncate_bytes(stem, 200 - suffix.len()).trim_end()
+        )
     }
 }
 
@@ -1333,6 +1344,10 @@ mod tests {
         assert_eq!(safe_component("", "v/1"), "v1");
         assert_eq!(safe_component("...", ""), "video");
         let mut keep = request("http://x", Path::new("/tmp"), "id1");
+        keep.file_name = format!("{}<?>.mp4", "文".repeat(90));
+        assert!(file_name(&keep).ends_with(".mp4"));
+        assert!(file_name(&keep).len() <= 200);
+        assert_eq!(safe_component("A?*|B.mkv", ""), "A---B.mkv");
         keep.file_name = "Shows/S01/Episode 1.mkv".into();
         assert_eq!(file_name(&keep), "Episode 1.mkv");
         keep.file_name = "C:\\Videos\\Film.mp4".into();

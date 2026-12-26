@@ -112,7 +112,7 @@ impl TextInput {
         if self.read_only {
             return;
         }
-        let changed = self.content[range.clone()] != *new_text;
+        let changed = self.marked_range.is_some() || self.content[range.clone()] != *new_text;
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();

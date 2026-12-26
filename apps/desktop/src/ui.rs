@@ -1946,7 +1946,6 @@ impl Flick {
             return;
         }
         self.pending_open = None;
-        self.srt_relay = None;
         let stream = self.incomplete_torrent_file(path);
         let requested = Source::Local(path.clone());
         let playlist = file.queued.is_none() && playlist_ui::is_playlist(path);
@@ -2137,12 +2136,15 @@ impl Flick {
             });
         self.persist();
         // libmpv has no SRT: Flick receives the stream and passes it on.
-        self.srt_relay = None;
-        let load_url = if url.starts_with("srt://") {
+        let mut next_relay = None;
+        let load_url = if url
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("srt://"))
+        {
             match crate::srt_relay::SrtRelay::start(url) {
                 Ok(relay) => {
                     let local = relay.local.clone();
-                    self.srt_relay = Some(relay);
+                    next_relay = Some(relay);
                     local
                 }
                 Err(error) => {
@@ -2191,6 +2193,7 @@ impl Flick {
         let source = Source::Stream { url, title };
         let opened = match result {
             Ok(()) => {
+                self.srt_relay = next_relay;
                 self.begin_playback(
                     source,
                     playlist_ui::PlaybackStart {
@@ -2238,7 +2241,7 @@ impl Flick {
             .store
             .data
             .remote_resume_position(&remote.server_id, &remote.video_id);
-        self.remote_audio = RemoteAudio::default();
+        self.remote_audio.next = None;
         let choices = crate::remote_client::picker_qualities(
             self.remote
                 .video_complete(&remote.server_id, &remote.video_id),
@@ -2494,6 +2497,9 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(source, Source::Stream { .. }) {
+            self.srt_relay = None;
+        }
         self.refresh_recent_menu(cx);
         // Another file plays at the speed from before any hold.
         self.interrupt_speed_hold(cx);
@@ -3116,9 +3122,19 @@ impl Flick {
             .map(Source::title)
             .unwrap_or_default()
             .to_lowercase();
-        let named = ["360", "vr", "equirect", "spherical"]
-            .iter()
-            .any(|word| title.contains(word));
+        let named = title.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            matches!(
+                word,
+                "360"
+                    | "vr"
+                    | "vr360"
+                    | "360vr"
+                    | "360pano"
+                    | "equirect"
+                    | "equirectangular"
+                    | "spherical"
+            )
+        });
         if width == height * 2 && named && self.video_adjust.view360.is_none() {
             self.adjust_video(|v| v.toggle_view360(), cx);
             self.show_status(tr("360° video: drag to look around"));
