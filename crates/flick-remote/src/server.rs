@@ -84,7 +84,7 @@ const MAX_SIDECAR_BYTES: u64 = 16 * 1024 * 1024;
 const PROGRESS_CLOCK_SKEW: u64 = 60;
 /// How long a read of an unfinished download waits for verified pieces
 /// before the media route answers 504, so the player can retry.
-const STREAM_WAIT: Duration = Duration::from_secs(30);
+pub const STREAM_WAIT: Duration = Duration::from_secs(30);
 /// How long the listing waits for the transfer backend's rows and storage.
 const BACKEND_WAIT: Duration = Duration::from_secs(5);
 /// Unfinished downloads streamed at once. Each holds a blocking-pool thread
@@ -124,6 +124,9 @@ pub struct ServerConfig {
     pub max_transcodes: usize,
     /// Commands from paired Flicks; None serves read-only.
     pub transfers: Option<crate::transfers::TransferBackend>,
+    /// How long a read of an unfinished download waits for its pieces;
+    /// [`STREAM_WAIT`] except in tests.
+    pub stream_wait: Duration,
     /// Pairing codes the owner can open; None keeps `POST /v1/pair` closed
     /// (it answers 404) and `hello` reports `pairing_open: false`.
     pub pairing: Option<PairingCodes>,
@@ -154,6 +157,7 @@ impl std::fmt::Debug for ServerConfig {
                 "transfers",
                 &self.transfers.as_ref().map(TransferBackend::capabilities),
             )
+            .field("stream_wait", &self.stream_wait)
             .field("pairing", &self.pairing)
             .field("advertise_hardware", &self.advertise_hardware)
             .field("web", &self.web)
@@ -255,6 +259,7 @@ impl Server {
             rebuild: tokio::sync::Mutex::new(()),
             progress: tokio::sync::Mutex::new(()),
             transfers: config.transfers,
+            stream_wait: config.stream_wait,
             pairing: config.pairing.clone(),
             advertise_hardware: config.advertise_hardware,
             limiter: RateLimiter::new(UNAUTHENTICATED_PER_MINUTE, Duration::from_secs(60)),
@@ -587,6 +592,7 @@ struct AppState {
     progress: tokio::sync::Mutex<()>,
     /// Commands from paired Flicks, and the state of unfinished downloads.
     transfers: Option<TransferBackend>,
+    stream_wait: Duration,
     pairing: Option<PairingCodes>,
     advertise_hardware: bool,
     /// Bounds requests to the routes that need no token.
@@ -1452,9 +1458,9 @@ fn timed_out_waiting() -> Response {
 /// A range of a torrent file that is still downloading, read through the
 /// backend's verified-pieces stream: only verified bytes are sent. Opening
 /// the stream, seeking, and the first read must finish within
-/// [`STREAM_WAIT`], or the answer is 504 so the player can retry; a later
-/// read that waits that long ends the response. The response has the full
-/// file's `Content-Length` for its range and no `ETag`: verified bytes never
+/// [`ServerConfig::stream_wait`], or the answer is 504 so the player can
+/// retry; a later read that waits that long ends the response. The response
+/// has the full file's `Content-Length` for its range and no `ETag`: verified bytes never
 /// change. A client that goes away, or the server stopping, cancels the
 /// waiting read and releases the stream.
 ///
@@ -1479,8 +1485,9 @@ async fn stream_incomplete(
         );
         return busy;
     };
+    let wait = state.stream_wait;
     let opened = tokio::time::timeout(
-        STREAM_WAIT,
+        wait,
         backend.call(TransferCommand::OpenStream {
             id: torrent.infohash.clone(),
             file_index: torrent.index,
@@ -1557,7 +1564,7 @@ async fn stream_incomplete(
     let start = range.start;
     let first_len = length.min(STREAM_BUFFER as u64) as usize;
     let first = tokio::time::timeout(
-        STREAM_WAIT,
+        wait,
         tokio::task::spawn_blocking(move || {
             let mut reader = reader;
             if reader.seek(start)? != start {
@@ -1592,14 +1599,14 @@ async fn stream_incomplete(
     let guard = (guard, permit);
     let rest = futures_util::stream::unfold(
         (Some(reader), remaining, guard, cancel),
-        |(reader, remaining, guard, cancel)| async move {
+        move |(reader, remaining, guard, cancel)| async move {
             let mut reader = reader?;
             if remaining == 0 {
                 return None;
             }
             let want = remaining.min(STREAM_BUFFER as u64) as usize;
             let read = tokio::time::timeout(
-                STREAM_WAIT,
+                wait,
                 tokio::task::spawn_blocking(move || {
                     let mut buffer = vec![0; want];
                     let read = reader.read(&mut buffer);

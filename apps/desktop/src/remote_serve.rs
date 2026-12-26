@@ -557,6 +557,7 @@ async fn serve(
         ffmpeg: options.ffmpeg,
         max_transcodes: 2,
         transfers: backend.clone(),
+        stream_wait: flick_remote::server::STREAM_WAIT,
         pairing: Some(extras.pairing),
         advertise_hardware: true,
         web: options

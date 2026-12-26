@@ -77,6 +77,7 @@ impl Fixture {
             ffmpeg: Some(self.state.join("no-ffmpeg")),
             max_transcodes: 2,
             transfers: None,
+            stream_wait: flick_remote::server::STREAM_WAIT,
             pairing: None,
             advertise_hardware: true,
             web: None,

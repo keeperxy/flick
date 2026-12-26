@@ -12,7 +12,7 @@ use flick_remote::{
         self, BrowseListing, Capability, ErrorBody, Library, ShareResult, Started, TorrentInfo,
         TransferPhase, TransferRow, Video, paths,
     },
-    server::{Server, ServerConfig, Sources},
+    server::{STREAM_WAIT, Server, ServerConfig, Sources},
     transfers::{
         self, BackendOptions, TransferBackend, TransferCommand, TransferError, TransferReply,
     },
@@ -88,6 +88,8 @@ struct HeadlessOptions {
     peers: Vec<SocketAddr>,
     download_limit: Option<NonZeroU32>,
     share_roots: Vec<PathBuf>,
+    /// In place of the shipped wait for pieces.
+    stream_wait: Option<Duration>,
     /// Serve a settings file plus `remote-downloads.json` instead of
     /// scanning the download folder.
     library: bool,
@@ -148,6 +150,7 @@ impl Headless {
             ffmpeg: Some(state_dir.join("no-ffmpeg")),
             max_transcodes: 1,
             transfers: Some(TransferBackend::new(capabilities, sender)),
+            stream_wait: options.stream_wait.unwrap_or(STREAM_WAIT),
             pairing: None,
             advertise_hardware: true,
             web: None,
@@ -320,6 +323,7 @@ async fn stub_server(root: &Path, transfers: Option<TransferBackend>) -> Result<
         ffmpeg: Some(state_dir.join("no-ffmpeg")),
         max_transcodes: 1,
         transfers,
+        stream_wait: STREAM_WAIT,
         pairing: None,
         advertise_hardware: true,
         web: None,
@@ -812,6 +816,8 @@ async fn remote_download_resolves_progresses_pauses_completes_and_removes() -> R
                 .await?;
             ensure!(unknown.status() == StatusCode::NOT_FOUND);
 
+            // Progress and the pause were seen, so the rest need not be slow.
+            headless.session.set_limits(None, None);
             // Completion: the video joins the listing under the same id.
             let row = headless.wait_complete(&id, Duration::from_secs(40)).await?;
             ensure!(
@@ -1186,11 +1192,16 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
         std::fs::write(&source, &bytes)?;
         let size = bytes.len() as u64;
         // A slow seed, so every check below happens before completion.
-        let seed = Seed::start(root.path(), &source, NonZeroU32::new(512 * 1024)).await?;
+        let seed = Seed::start(root.path(), &source, NonZeroU32::new(1024 * 1024)).await?;
+        // The shipped wait is checked by value. A shorter one goes through
+        // the same steps, and leaves time to fill every place below.
+        ensure!(STREAM_WAIT == Duration::from_secs(30));
+        let stream_wait = Duration::from_secs(5);
         let headless = Headless::start(
             root.path(),
             HeadlessOptions {
                 peers: vec![seed.peer],
+                stream_wait: Some(stream_wait),
                 ..Default::default()
             },
         )
@@ -1280,7 +1291,7 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
                 response.status()
             );
             ensure!(
-                waited >= Duration::from_secs(25) && waited < Duration::from_secs(45),
+                waited >= stream_wait && waited < stream_wait + Duration::from_secs(15),
                 "{waited:?}"
             );
             ensure!(!error_message(response).await?.is_empty());
@@ -1288,6 +1299,7 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
             // Eight reads waiting for pieces at once are the limit; the
             // ninth is refused at once with Retry-After, not queued on the
             // blocking pool.
+            let filled = Instant::now();
             let mut waiting = Vec::new();
             for _ in 0..8 {
                 waiting.push(tokio::spawn(
@@ -1341,6 +1353,12 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
             })
             .await
             .context("Abandoned streams kept their places")??;
+            // Before any of them could time out, so leaving released them.
+            ensure!(
+                filled.elapsed() < stream_wait,
+                "Places came back after {:?}",
+                filled.elapsed()
+            );
 
             // A client that goes away while a read waits releases the
             // stream; stopping below would hang otherwise.
@@ -1357,8 +1375,9 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
         .await;
         let stopped = Instant::now();
         headless.stop().await?;
+        // Less than what the abandoned read had left of its wait.
         ensure!(
-            stopped.elapsed() < Duration::from_secs(15),
+            stopped.elapsed() < Duration::from_secs(3),
             "Stopping took {:?}",
             stopped.elapsed()
         );
