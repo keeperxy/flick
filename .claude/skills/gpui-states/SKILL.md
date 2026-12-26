@@ -83,7 +83,7 @@ Use `empty_state()` in `library_ui.rs` for full-page empties. If the copy invite
 ## 7. Notices and toasts
 
 - **Inline notices** (`notice()` in `chrome_ui.rs`) are for lasting conditions: update available, transfers unavailable, an error with no object. They push content down, so only insert one when it's worth the jump. Never insert one under the pointer mid-interaction: wait until the page is at rest, or put it where it doesn't move what the user is about to click.
-- **Toasts** are for confirmations and short-lived progress ("Added to queue", "Moved to Trash", "Added 214 videos"). Today `show_status` (`ui.rs`, 1.5 s) is **only drawn in the player**, so library actions that call it show nothing. A toast must be visible on the view where its action happened.
+- **Toasts** are for confirmations and short-lived progress ("Added to queue", "Moved to Trash", "Added 214 videos"). Use `show_status` in `ui.rs` for the player or the library. A toast must be visible on the view where its action happened.
 - **Updating a toast's text** while it's showing must not restart its entrance. Key the animation on the toast appearing, not on each update.
 
 ## 8. Check it

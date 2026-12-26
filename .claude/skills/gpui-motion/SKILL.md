@@ -7,7 +7,7 @@ description: Add or change motion in Flick's GPUI interface. Covers opening and 
 
 This skill adapts Emil Kowalski's `animate`, `choreograph`, `animation-performance`, and `emil-design-eng` skills (MIT, see [../LICENSE-emilkowalski.md](../LICENSE-emilkowalski.md)) to GPUI 0.2.2.
 
-The decision rules are his. The mechanics come from GPUI's source, not from the web. Every GPUI claim below can be checked in `~/.cargo/registry/src/*/gpui-0.2.2/`:
+The decision rules are his. The mechanics come from GPUI's source, not from the web. Every GPUI claim below can be checked in `vendor/gpui/`:
 - `src/elements/animation.rs`
 - `src/window.rs` (`request_animation_frame`)
 - `src/styled.rs`
@@ -60,7 +60,7 @@ Valid reasons:
 | Player panels, picture-in-picture chrome | 120–200 ms |
 | Dialogs and sheets | 160–260 ms (desktop; stay under 300) |
 | Notices that push content | 160 ms in, 120 ms out |
-| The player HUD | 180 ms (`FADE` in `ui.rs`) |
+| The player HUD | 120 ms in, 100 ms out (`HUD_IN` and `HUD_OUT` in `motion.rs`) |
 
 **Exit faster than enter**, about two thirds of the time. The system is responding, so it shouldn't linger.
 
@@ -100,7 +100,7 @@ What can move:
 | --- | --- |
 | Fade | `.opacity(v)` on any element (`Styled::opacity`) |
 | Color change | Interpolate `Rgba` yourself and set `.bg()` / `.text_color()` |
-| Slide a few pixels | Best: a paint-only offset. A small custom `Element` that calls `window.with_element_offset(point(…), |window| child.prepaint(window, cx))` in `prepaint` moves the child and its hit areas without touching layout. GPUI has the method (`window.rs`, prepaint only); Flick has no such wrapper yet, so add it to `motion.rs`. Simple alternative: `.top(px(…))` / `.left(px(…))` on an **absolutely positioned** overlay, which re-runs layout every frame. Never move in-flow content, which shifts its neighbors. |
+| Slide a few pixels | Use the existing `Shift` element in `motion.rs`. Its prepaint offset moves the child and hit areas together without shifting neighboring content. |
 | Grow or collapse | `.h(px(measured * v))` with `.overflow_hidden()`, only where the height is measured and the shift is intended, such as a notice arriving |
 | Rotate or scale an icon | `svg().with_transformation(Transformation::rotate(…))` or `::scale(…)`. **SVG only.** |
 | Scale a panel or button | **Not possible.** Divs have no transforms. Emil's "scale 0.95 → 1 with opacity" becomes "opacity with a 4–8 px offset" on an overlay, or opacity alone. |

@@ -30,6 +30,8 @@
 
 Built in Rust with [GPUI](https://crates.io/crates/gpui) and libmpv. Flick is early: [Validation](docs/VALIDATION.md) records what has been tested where.
 
+<a id="install-on-macos"></a>
+
 ## Install
 
 On a Mac:
@@ -51,6 +53,8 @@ sudo dnf install ./Flick-Linux-x86_64.rpm
 DNF installs the required libraries from Fedora's repositories. Open Flick from the application menu or run `flick`.
 
 See [Validation](docs/VALIDATION.md) for playback checks on Windows, X11, and Wayland.
+
+<a id="getting-started"></a>
 
 ## Build from source
 
