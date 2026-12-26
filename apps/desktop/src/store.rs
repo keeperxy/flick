@@ -2251,13 +2251,16 @@ mod tests {
 
     #[test]
     fn old_settings_derive_library_folders_once() {
+        // A path without a drive is not absolute on Windows.
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let path = |path: &str| format!("{root}{path}");
         let json = serde_json::json!({
             "library": [
-                {"path": "/nas/anime/Show A/Season 1/E1.mkv", "title": "E1"},
-                {"path": "/nas/anime/Show A/E0.mkv", "title": "E0"},
-                {"path": "/nas/anime/Show B/E1.mkv", "title": "E1"},
-                {"path": "/Users/me/Downloads/crypt/Movie.mkv", "title": "Movie"},
-                {"path": "/clip.mp4", "title": "clip"},
+                {"path": path("/nas/anime/Show A/Season 1/E1.mkv"), "title": "E1"},
+                {"path": path("/nas/anime/Show A/E0.mkv"), "title": "E0"},
+                {"path": path("/nas/anime/Show B/E1.mkv"), "title": "E1"},
+                {"path": path("/Users/me/Downloads/crypt/Movie.mkv"), "title": "Movie"},
+                {"path": path("/clip.mp4"), "title": "clip"},
                 {"path": "relative.mkv", "title": "relative"},
             ]
         });
@@ -2266,15 +2269,15 @@ mod tests {
         assert_eq!(
             settings.library_folders(),
             [
-                PathBuf::from("/Users/me/Downloads/crypt"),
-                PathBuf::from("/nas/anime/Show A"),
-                PathBuf::from("/nas/anime/Show B"),
+                PathBuf::from(path("/Users/me/Downloads/crypt")),
+                PathBuf::from(path("/nas/anime/Show A")),
+                PathBuf::from(path("/nas/anime/Show B")),
             ]
         );
         // Once recorded, an empty list stays empty.
-        settings.remove_library_folder(Path::new("/Users/me/Downloads/crypt"));
-        settings.remove_library_folder(Path::new("/nas/anime/Show A"));
-        settings.remove_library_folder(Path::new("/nas/anime/Show B"));
+        settings.remove_library_folder(Path::new(&path("/Users/me/Downloads/crypt")));
+        settings.remove_library_folder(Path::new(&path("/nas/anime/Show A")));
+        settings.remove_library_folder(Path::new(&path("/nas/anime/Show B")));
         let saved = serde_json::to_value(&settings).unwrap();
         let mut loaded: Settings = serde_json::from_value(saved).unwrap();
         loaded.sanitize();

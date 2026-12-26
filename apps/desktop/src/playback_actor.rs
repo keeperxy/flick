@@ -2266,6 +2266,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires native libmpv"]
     fn keep_open_credits_seek_to_duration_confirms_via_eof_reached() {
         // 20 frames of 16x16 YUV420 at 2 fps => duration 10.0s, last decoded frame at 9.5s
         // (500ms before duration, outside SEEK_POSITION_TOLERANCE).

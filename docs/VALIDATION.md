@@ -8,9 +8,12 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ### Formatting the fork's desktop sources on 2026-12-26
 
-All seven Native builds runs on the fork from 2026-11-29 to 2026-12-21 failed. Every desktop (Rust) job that got a runner stopped at `cargo fmt --all -- --check`, so none reached lint or tests. `cargo fmt --all` changed eight files and nothing else was edited.
+All seven Native builds runs on the fork from 2026-11-29 to 2026-12-21 failed. Every desktop (Rust) job that got a runner stopped at `cargo fmt --all -- --check`, so none reached lint or tests. `cargo fmt --all` changed eight files.
+
+With formatting out of the way, CI showed two tests that could not pass there. `keep_open_credits_seek_to_duration_confirms_via_eof_reached` loads libmpv, which the runners do not have, so it is now opt-in like the other libmpv tests. `old_settings_derive_library_folders_once` used paths that are not absolute on Windows, so it now adds a drive there.
 
 - **Checks on Linux** (Tenderli, Rust 1.99.0): `cargo fmt --all -- --check` and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- Both tests passed on Linux, the libmpv one with `cargo test --locked -p flick --bin flick keep_open_credits -- --ignored`.
 - **Not run:** a desktop build for macOS or Windows, and playback.
 
 ### Fork merge of upstream `50c2f0e17856` on 2026-12-20
