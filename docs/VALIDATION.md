@@ -15,7 +15,8 @@ With formatting out of the way, CI showed three tests that could not pass there.
 - **Checks on Linux** (Tenderli, Rust 1.99.0): `cargo fmt --all -- --check` and `cargo clippy --locked --all-targets -- -D warnings` passed.
 - The first two passed on Linux, the libmpv one with `cargo test --locked -p flick --bin flick keep_open_credits -- --ignored`.
 - **CI at `244e2fd`:** the desktop tests passed on Linux and Windows. On macOS 690 passed and only the FFmpeg test failed.
-- **Not run:** the FFmpeg test on a Mac after it became opt-in, and playback.
+- **On macOS** (Mac2D2) at `a90f217`: `cargo test --locked --features runtime-shaders --all-targets --no-fail-fast` passed 1,004 tests with 73 ignored, and the opt-in FFmpeg test passed. That feature compiles the shaders at run time, so this is not a shipping build.
+- **Not run:** playback.
 
 ### Fork merge of upstream `50c2f0e17856` on 2026-12-20
 
