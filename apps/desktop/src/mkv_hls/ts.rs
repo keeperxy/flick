@@ -30,7 +30,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const SYNC: u8 = 0x47;
+pub use crate::transport::{Geometry, geometry};
+use crate::transport::{SYNC, Section};
 pub(super) const CLOCK: i64 = 90_000;
 pub(super) const NS: i64 = 1_000_000_000;
 /// A jump in decode time beyond these starts a new epoch.
@@ -43,33 +44,6 @@ pub(super) const SEGMENT: i64 = 4 * NS;
 /// A PES larger than this is damage, not a picture.
 const MAX_PES: usize = 32 * 1024 * 1024;
 
-/// Where packets are: 188 bytes, or 192 with a 4-byte timecode (M2TS),
-/// or 204 with Reed-Solomon parity, from the first sync.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Geometry {
-    pub size: usize,
-    pub lead: usize,
-    pub start: u64,
-}
-
-/// Packets from the first sync in `head`, which can follow a recorder's
-/// own header (Topfield's `.rec` has one).
-pub fn geometry(head: &[u8]) -> Result<Geometry> {
-    for (size, lead) in [(188, 0), (192, 4), (204, 0)] {
-        for start in 0..head.len().saturating_sub(4 * size + lead) {
-            let synced = (0..5).all(|k| head.get(start + lead + k * size) == Some(&SYNC));
-            if synced {
-                return Ok(Geometry {
-                    size,
-                    lead,
-                    start: start as u64,
-                });
-            }
-        }
-    }
-    bail!("Not an MPEG transport stream")
-}
-
 /// Calls `visit` with each packet's file offset and its 188 bytes from
 /// `from`, a packet start, until it returns false or the file ends.
 /// Damaged stretches are skipped by finding the sync again.
@@ -77,47 +51,10 @@ fn packets(
     file: &mut File,
     geometry: Geometry,
     from: u64,
-    mut visit: impl FnMut(u64, &[u8]) -> Result<bool>,
+    visit: impl FnMut(u64, &[u8]) -> Result<bool>,
 ) -> Result<()> {
-    const CHUNK: usize = 1 << 20;
-    let size = geometry.size;
-    let lead = geometry.lead;
-    let mut buffer = vec![0u8; CHUNK];
-    let (mut base, mut len, mut at) = (from, 0usize, 0usize);
-    let mut eof = false;
-    let mut lost = false;
     file.seek(SeekFrom::Start(from))?;
-    loop {
-        if !eof && len - at < 2 * size {
-            buffer.copy_within(at..len, 0);
-            base += at as u64;
-            len -= at;
-            at = 0;
-            while len < buffer.len() {
-                let read = file.read(&mut buffer[len..])?;
-                if read == 0 {
-                    eof = true;
-                    break;
-                }
-                len += read;
-            }
-        }
-        if at + size > len {
-            return Ok(());
-        }
-        let synced = buffer[at + lead] == SYNC
-            && (!lost || at + size + lead >= len || buffer[at + size + lead] == SYNC);
-        if !synced {
-            lost = true;
-            at += 1;
-            continue;
-        }
-        lost = false;
-        if !visit(base + at as u64, &buffer[at + lead..at + lead + 188])? {
-            return Ok(());
-        }
-        at += size;
-    }
+    crate::transport::packets_from(file, geometry, from, visit)
 }
 
 struct Packet<'a> {
@@ -147,37 +84,6 @@ fn parse(packet: &[u8]) -> Option<Packet<'_>> {
             &[]
         },
     })
-}
-
-/// A PSI section collected across packets.
-#[derive(Default)]
-struct Section {
-    data: Vec<u8>,
-    active: bool,
-}
-
-impl Section {
-    fn push(&mut self, packet: &Packet<'_>) -> Option<&[u8]> {
-        if packet.start {
-            let pointer = usize::from(*packet.payload.first()?);
-            self.data.clear();
-            self.data
-                .extend_from_slice(packet.payload.get(1 + pointer..)?);
-            self.active = true;
-        } else if self.active {
-            self.data.extend_from_slice(packet.payload);
-        } else {
-            return None;
-        }
-        if self.data.len() >= 3 {
-            let len = 3 + ((usize::from(self.data[1] & 0x0f) << 8) | usize::from(self.data[2]));
-            if self.data.len() >= len {
-                self.active = false;
-                return Some(&self.data[..len]);
-            }
-        }
-        None
-    }
 }
 
 /// Program map PIDs from a PAT section, in order.
@@ -709,8 +615,8 @@ impl Scan {
         };
         if self.streams.is_none() {
             if packet.pid == 0 {
-                if let Some(section) = self.pat.push(&packet) {
-                    for pid in pat(section) {
+                for section in self.pat.push(packet.start, packet.payload) {
+                    for pid in pat(&section) {
                         if !self.pmts.iter().any(|(known, _)| *known == pid) {
                             self.pmts.push((pid, Section::default()));
                         }
@@ -718,16 +624,19 @@ impl Scan {
                 }
             } else if let Some((_, section)) =
                 self.pmts.iter_mut().find(|(pid, _)| *pid == packet.pid)
-                && let Some(section) = section.push(&packet)
             {
-                let streams = pmt(section);
-                if streams
-                    .iter()
-                    .any(|es| matches!(es.kind, Kind::Video(_) | Kind::OtherVideo(_)))
-                    && let Err(error) = self.program(streams)
-                {
-                    self.error = Some(error);
-                    return false;
+                for data in section.push(packet.start, packet.payload) {
+                    let streams = pmt(&data);
+                    if streams
+                        .iter()
+                        .any(|es| matches!(es.kind, Kind::Video(_) | Kind::OtherVideo(_)))
+                    {
+                        if let Err(error) = self.program(streams) {
+                            self.error = Some(error);
+                            return false;
+                        }
+                        break;
+                    }
                 }
             }
             // A recording without tables in its first 64 MB is not one.
@@ -1910,9 +1819,14 @@ pub(super) mod tests {
         for packet in stream.chunks(188) {
             let packet = parse(packet).unwrap();
             if packet.pid == 0 {
-                assert_eq!(pat(Section::default().push(&packet).unwrap()), [0x1000]);
-            } else if let Some(data) = section.push(&packet) {
-                found = Some(pmt(data));
+                assert_eq!(
+                    pat(&Section::default().push(packet.start, packet.payload)[0]),
+                    [0x1000]
+                );
+            } else {
+                for data in section.push(packet.start, packet.payload) {
+                    found = Some(pmt(&data));
+                }
             }
         }
         let streams = found.unwrap();

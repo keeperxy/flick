@@ -77,6 +77,7 @@ mod subtitles;
 mod teletext;
 mod theme;
 mod thumbnails;
+mod transport;
 mod ui;
 mod updates;
 mod video_adjust;
