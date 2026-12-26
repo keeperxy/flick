@@ -50,14 +50,25 @@ if ($hash -ne $MpvSha256) { throw "libmpv archive checksum mismatch: $hash" }
 if ($LASTEXITCODE -ne 0) { throw '7z could not extract libmpv-2.dll' }
 
 Write-Host 'Building flick.exe'
-cargo build --locked --release -p flick
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+cargo build --locked --release --target-dir $targetDir -p flick
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 
 $stage = Join-Path $work 'Flick'
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item 'target/release/flick.exe' $stage
+Copy-Item -LiteralPath (Join-Path $targetDir 'release/flick.exe') -Destination $stage
 Copy-Item (Join-Path $work 'libmpv-2.dll') $stage
 Copy-Item 'LICENSE' (Join-Path $stage 'LICENSE.txt')
+$licenses = Join-Path $stage 'licenses'
+New-Item -ItemType Directory -Force -Path $licenses | Out-Null
+$icons = 'apps/desktop/assets/icons'
+Copy-Item 'THIRD_PARTY_NOTICES.md','packages/brand/fonts/Geist-OFL.txt' $licenses
+Copy-Item 'packages/brand/fonts/OFL.txt' (Join-Path $licenses 'Inter-OFL.txt')
+Copy-Item "$icons/LICENSE" (Join-Path $licenses 'Hugeicons-LICENSE.txt')
+Copy-Item "$icons/lucide/LICENSE" (Join-Path $licenses 'Lucide-LICENSE.txt')
+Copy-Item "$icons/phosphor/LICENSE" (Join-Path $licenses 'Phosphor-LICENSE.txt')
+Copy-Item "$icons/posthog/LICENSE" (Join-Path $licenses 'PostHog-Icons-LICENSE.txt')
+Copy-Item "$icons/posthog/LICENSE-posthog" (Join-Path $licenses 'PostHog-LICENSE.txt')
 
 Write-Host 'Adding the DVD and Blu-ray menu libraries'
 $discPackages = & (Join-Path $PSScriptRoot 'fetch-windows-disc-libraries.ps1') `
@@ -117,7 +128,7 @@ if ($SmokeVideo) {
     $env:FLICK_AUDIO = 'null'
     Remove-Item Env:FLICK_MPV_LIBRARY -ErrorAction SilentlyContinue
     $process = Start-Process -FilePath (Join-Path $stage 'flick.exe') `
-        -ArgumentList @('--smoke-test', (Resolve-Path $SmokeVideo)) `
+        -ArgumentList ('--smoke-test "{0}"' -f (Resolve-Path -LiteralPath $SmokeVideo).Path) `
         -Wait -PassThru -NoNewWindow
     if ($process.ExitCode -ne 0) { throw "The packed Flick could not play the video ($($process.ExitCode))" }
 }

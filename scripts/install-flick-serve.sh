@@ -149,11 +149,7 @@ if ((${#serve_args[@]} == 0)); then
 fi
 
 xml_escape() {
-  local value="$1"
-  value="${value//&/&amp;}"
-  value="${value//</&lt;}"
-  value="${value//>/&gt;}"
-  printf '%s' "$value"
+  printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
 }
 
 arguments_file="$(mktemp)"

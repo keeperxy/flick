@@ -1182,11 +1182,19 @@ licenses (Inter-OFL.txt, Geist-OFL.txt), and the icon licenses
 (Hugeicons-LICENSE.txt, Phosphor-LICENSE.txt, Lucide-LICENSE.txt,
 PostHog-Icons-LICENSE.txt, PostHog-LICENSE.txt).
 
+README
+if [[ -n $bdj_jar ]]; then
+  cat >> "$licenses/README.txt" <<README
 Contents/Frameworks also holds libbluray's Java classes for BD-J menus
 ($bdj_jar and its awt jar), built from libbluray's release source with
 scripts/build-libbluray-jar.sh; they are under libbluray's license (LGPL-2.1).
 Java itself is not included.
 
+README
+else
+  printf '%s\n\n' 'BD-J menu support is not included in this build.' >> "$licenses/README.txt"
+fi
+cat >> "$licenses/README.txt" <<README
 Contents/Frameworks holds libmpv, libdvdnav, and the libraries they need, and
 Contents/MacOS holds FFmpeg's ffmpeg and ffprobe programs, which yt-dlp runs to
 join separate video and audio streams. All are copied unmodified except for

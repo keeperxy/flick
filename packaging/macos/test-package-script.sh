@@ -380,6 +380,7 @@ check "dylibs, then ffmpeg and ffprobe with the helper entitlements, then the ap
 check "the bundled programs were started" grep -q 'ffprobe version 7.1.1' "$root/run.log"
 
 lic=$app/Contents/Resources/Licenses
+check "the notice discloses missing BD-J classes" grep -Fxq 'BD-J menu support is not included in this build.' "$lic/README.txt"
 manifest=$lic/bundled-libraries/MANIFEST.tsv
 check "Flick's own license and notices are copied" test -f "$lic/Flick-LICENSE.txt" -a -f "$lic/Flick-THIRD_PARTY_NOTICES.md" -a -f "$lic/Inter-OFL.txt" -a -f "$lic/Geist-OFL.txt" -a -f "$lic/Hugeicons-LICENSE.txt" -a -f "$lic/Phosphor-LICENSE.txt" -a -f "$lic/Lucide-LICENSE.txt" -a -f "$lic/PostHog-Icons-LICENSE.txt" -a -f "$lic/PostHog-LICENSE.txt"
 check "license files come from each keg, not READMEs" \

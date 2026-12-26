@@ -16,10 +16,14 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/compare-cpu-linux.sh'
+      - 'scripts/compare-cpu-windows.ps1'
+      - 'scripts/make-test-video.sh'
       - 'scripts/package-windows.ps1'
       - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/build-libbluray-jar.ps1'
       - 'scripts/package-linux.sh'
+      - 'packaging/linux/test-package-script.sh'
       - 'packaging/linux/flick.desktop'
       - 'packages/brand/flick-app-icon.svg'
       - 'apps/desktop/src/playback.rs' # where Flick looks for libmpv
@@ -44,10 +48,14 @@ on:
       - '.github/workflows/package-windows-linux.yml'
   pull_request:
     paths:
+      - 'scripts/compare-cpu-linux.sh'
+      - 'scripts/compare-cpu-windows.ps1'
+      - 'scripts/make-test-video.sh'
       - 'scripts/package-windows.ps1'
       - 'scripts/fetch-windows-disc-libraries.ps1'
       - 'scripts/build-libbluray-jar.ps1'
       - 'scripts/package-linux.sh'
+      - 'packaging/linux/test-package-script.sh'
       - 'packaging/linux/flick.desktop'
       - 'packages/brand/flick-app-icon.svg'
       - 'apps/desktop/src/playback.rs'
@@ -140,7 +148,9 @@ jobs:
 
       - name: Package and play the test video
         shell: pwsh
-        run: scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/flick-test.mp4"
+        run: |
+          Copy-Item "$env:RUNNER_TEMP/flick-test.mp4" "$env:RUNNER_TEMP/smoke test.mp4"
+          scripts/package-windows.ps1 -OutputDir "$env:RUNNER_TEMP/out" -SmokeVideo "$env:RUNNER_TEMP/smoke test.mp4"
 
       # Disc menus fall back to the main title when Flick can't load
       # libdvdnav or libbluray. Fails unless both load from the unzipped
@@ -323,7 +333,9 @@ jobs:
             libxkbcommon-x11-dev libssl-dev libvulkan1 libmpv2 libdvdnav4 ffmpeg
 
       - name: Check the packaging script
-        run: shellcheck scripts/package-linux.sh
+        run: |
+          shellcheck scripts/package-linux.sh packaging/linux/test-package-script.sh
+          bash packaging/linux/test-package-script.sh
 
       - uses: dtolnay/rust-toolchain@stable
         with:

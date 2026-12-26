@@ -30,14 +30,25 @@ work=$output_dir/work
 rm -rf "$work"
 mkdir -p "$work"
 
-cargo build --locked --release -p flick
+target_dir=${CARGO_TARGET_DIR:-target}
+cargo build --locked --release --target-dir "$target_dir" -p flick
 
 # The portable tarball.
 stage=$work/Flick
 mkdir -p "$stage"
-install -m 755 target/release/flick "$stage/flick"
+install -m 755 "$target_dir/release/flick" "$stage/flick"
 install -m 644 packages/brand/flick-app-icon.svg "$stage/flick.svg"
 install -m 644 LICENSE "$stage/LICENSE"
+licenses=$stage/licenses
+icons=apps/desktop/assets/icons
+mkdir -p "$licenses"
+install -m 644 THIRD_PARTY_NOTICES.md packages/brand/fonts/Geist-OFL.txt "$licenses/"
+install -m 644 packages/brand/fonts/OFL.txt "$licenses/Inter-OFL.txt"
+install -m 644 "$icons/LICENSE" "$licenses/Hugeicons-LICENSE.txt"
+install -m 644 "$icons/lucide/LICENSE" "$licenses/Lucide-LICENSE.txt"
+install -m 644 "$icons/phosphor/LICENSE" "$licenses/Phosphor-LICENSE.txt"
+install -m 644 "$icons/posthog/LICENSE" "$licenses/PostHog-Icons-LICENSE.txt"
+install -m 644 "$icons/posthog/LICENSE-posthog" "$licenses/PostHog-LICENSE.txt"
 install -m 644 packaging/linux/flick.desktop "$stage/flick.desktop"
 cat > "$stage/README" <<EOF
 Flick $version for Linux (x86_64)
@@ -63,20 +74,21 @@ echo "Packed $tarball"
 # The Debian package.
 deb=$work/deb
 mkdir -p "$deb/DEBIAN" "$deb/usr/bin" "$deb/usr/share/applications" "$deb/usr/share/doc/flick"
-install -m 755 target/release/flick "$deb/usr/bin/flick"
+install -m 755 "$stage/flick" "$deb/usr/bin/flick"
 install -m 644 packaging/linux/flick.desktop "$deb/usr/share/applications/flick.desktop"
 install -Dm644 packages/brand/flick-app-icon.svg "$deb/usr/share/icons/hicolor/scalable/apps/flick.svg"
 install -m 644 LICENSE "$deb/usr/share/doc/flick/copyright"
+install -m 644 "$licenses"/* "$deb/usr/share/doc/flick/"
 size=$(du -sk "$deb/usr" | cut -f1)
 # What the binary links, as Debian packages; libmpv is loaded at run time.
-linked=$(ldd target/release/flick | awk '/=> \//{print $3}' | xargs -r dpkg -S 2>/dev/null \
+linked=$(ldd "$stage/flick" | awk '/=> \//{print $3}' | xargs -r dpkg -S 2>/dev/null \
   | cut -d: -f1 | sort -u | paste -sd, - | sed 's/,/, /g')
 # libdvdnav and libbluray are loaded at run time too: depend on the packages
 # that provide them on this system, since their package names follow the
 # library's soname and newer releases changed libbluray's.
-provider() { dpkg -S "$1" 2>/dev/null | head -n 1 | cut -d: -f1; }
-dvdnav=$(provider 'libdvdnav.so.*')
-bluray=$(provider 'libbluray.so.*')
+provider() { dpkg -S "$1" 2>/dev/null | awk -F: 'NR == 1 {print $1}'; }
+dvdnav=$(provider '*/libdvdnav.so.*') || dvdnav=''
+bluray=$(provider '*/libbluray.so.*') || bluray=''
 depends="libmpv2 | libmpv1, ${dvdnav:-libdvdnav4}, ${bluray:-libbluray3 | libbluray2}, hicolor-icon-theme${linked:+, $linked}"
 # BD-J menus need libbluray's Java classes, which Debian and Ubuntu package
 # with a Java runtime as libbluray-bdj.

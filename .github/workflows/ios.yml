@@ -77,7 +77,9 @@ jobs:
             -destination 'generic/platform=tvOS Simulator' \
             -derivedDataPath build/DerivedData build
 
-      - name: Run unit tests on an Apple TV simulator
+      - &select-apple-tv
+        name: Select or create an Apple TV simulator
+        if: ${{ !cancelled() }}
         run: |
           apple_tv() {
             xcrun simctl list devices available --json | python3 -c '
@@ -112,8 +114,12 @@ jobs:
             test -n "$runtime" && test -n "$type" || { echo "No tvOS simulator runtime"; exit 1; }
             device=$(xcrun simctl create "Apple TV" "$type" "$runtime")
           fi
+          echo "APPLE_TV_DEVICE=$device" >> "$GITHUB_ENV"
+
+      - name: Run unit tests on an Apple TV simulator
+        run: |
           xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickTV \
-            -destination "platform=tvOS Simulator,id=$device" \
+            -destination "platform=tvOS Simulator,id=$APPLE_TV_DEVICE" \
             -derivedDataPath build/DerivedData -parallel-testing-enabled NO test
 
   # Drives the real apps through pairing with a loopback flick-serve,
@@ -193,32 +199,14 @@ jobs:
               -derivedDataPath build/DerivedData -parallel-testing-enabled NO \
               -resultBundlePath "$RUNNER_TEMP/results/iphone.xcresult" test-without-building
 
+      - *select-apple-tv
       - name: Play on an Apple TV simulator
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.APPLE_TV_DEVICE != '' }}
         run: |
-          apple_tv() {
-            xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          for runtime, group in reversed(list(devices.items())):
-              if ".tvOS-" in runtime:
-                  for device in group:
-                      if device["name"].startswith("Apple TV") and device["isAvailable"]:
-                          print(device["udid"])
-                          sys.exit()
-          '
-          }
-          device=$(apple_tv)
-          if [ -z "$device" ]; then
-            # Some runner images ship without a tvOS simulator runtime.
-            xcodebuild -downloadPlatform tvOS
-            device=$(apple_tv)
-          fi
-          test -n "$device" || { echo "No Apple TV simulator"; exit 1; }
           code=$(target/debug/flick-serve --state-dir "$FLICK_SERVE_STATE" pair-code | python3 -c 'import json, sys; print(json.load(sys.stdin)["pair_code"])')
           TEST_RUNNER_FLICK_UI_ADDRESS="$FLICK_UI_ADDRESS" TEST_RUNNER_FLICK_UI_CODE="$code" \
             xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickTVPlayback \
-              -destination "platform=tvOS Simulator,id=$device" \
+              -destination "platform=tvOS Simulator,id=$APPLE_TV_DEVICE" \
               -derivedDataPath build/DerivedData -parallel-testing-enabled NO \
               -resultBundlePath "$RUNNER_TEMP/results/apple-tv.xcresult" test
 

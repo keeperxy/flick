@@ -1,7 +1,7 @@
 name: Native builds
 
 # Lints and tests Flick on Linux, Windows, and macOS, but only when something
-# that goes into the build changed: documentation, the website (apps/website),
+# that goes into the build changed: documentation, the website (except the shared player),
 # changesets, and scripts don't start it. Pull requests run it once (pushes to their
 # branches don't run it again), and main runs it after each merge.
 #
@@ -17,6 +17,8 @@ on:
       - 'apps/desktop/**'
       - 'apps/serve/**'
       - 'crates/**'
+      - 'packages/player/**'
+      - 'apps/website/src/player/**'
       - 'packages/brand/**' # fonts and the app icon are compiled in
       - 'vendor/**' # GPUI and Blade, patched and built from this folder
       - 'Cargo.toml'
@@ -30,6 +32,8 @@ on:
       - 'apps/desktop/**'
       - 'apps/serve/**'
       - 'crates/**'
+      - 'packages/player/**'
+      - 'apps/website/src/player/**'
       - 'packages/brand/**' # fonts and the app icon are compiled in
       - 'vendor/**' # GPUI and Blade, patched and built from this folder
       - 'Cargo.toml'

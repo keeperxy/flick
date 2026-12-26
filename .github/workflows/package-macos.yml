@@ -12,6 +12,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/install-macos.sh'
       - 'scripts/package-macos.sh'
       - 'scripts/build-libbluray-jar.sh'
       - 'scripts/make-test-video.sh'
@@ -21,6 +22,7 @@ on:
       - '.github/workflows/package-macos.yml'
   pull_request:
     paths:
+      - 'scripts/install-macos.sh'
       - 'scripts/package-macos.sh'
       - 'scripts/build-libbluray-jar.sh'
       - 'scripts/make-test-video.sh'
@@ -81,6 +83,7 @@ jobs:
           /bin/bash -n scripts/package-macos.sh
           /bin/bash -n scripts/install-macos.sh
           /bin/bash scripts/package-macos.sh --dry-run
+          /bin/bash packaging/macos/test-package-script.sh
 
       - uses: dtolnay/rust-toolchain@stable
         with:

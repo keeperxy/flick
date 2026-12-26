@@ -401,8 +401,8 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
           export FLICK_ANDROID_KEYSTORE="$keystore"
           version=$(awk '/^\[/ { in_package = ($0 == "[workspace.package]" || $0 == "[package]") } in_package && /^version *=/ { gsub(/^version *= *"|".*$/, ""); print; exit }' ../../Cargo.toml)
-          IFS=. read -r major minor patch <<< "$version"
-          code=$((major * 10000 + minor * 100 + patch))
+          # Keep pre-releases and final builds ordered above the old 0.1.x codes.
+          code=$((1000000 + GITHUB_RUN_NUMBER))
           ./gradlew --console=plain :app:assembleRelease -PflickVersionName="$version" -PflickVersionCode="$code"
           rm -f "$keystore"
           apk=app/build/outputs/apk/release/app-release.apk
