@@ -353,8 +353,10 @@ async fn streams_read_verified_bytes_while_downloading() -> Result<()> {
         let shared = seed.share(&source, vec![]).await?;
         let peer = seed.listen_addr().context("Missing loopback listener")?;
         let mut receiver_config = config(root.path(), "receiver");
-        // Slow enough that every check below happens before completion.
-        receiver_config.download_limit_bytes_per_second = NonZeroU32::new(512 * 1024);
+        // Slow enough that every check below happens before completion: half
+        // the file is verified when the end has been read, at this limit and
+        // at slower ones, which only wait longer.
+        receiver_config.download_limit_bytes_per_second = NonZeroU32::new(2 * 1024 * 1024);
         let receiver = TransferSession::start(receiver_config).await?;
         let resolved = receiver
             .resolve(
