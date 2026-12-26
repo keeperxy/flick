@@ -109,6 +109,11 @@ What changed (dark mode of the macOS style only; light mode and other styles are
 
 Not done: no real clicks or hovers, the active-window glass sidebar wasn't captured (the screen was locked), light mode wasn't recaptured (it didn't change), and there was no playback.
 
+### Formatting checked before the other CI jobs on 2026-12-26
+
+- `ci.yml` parsed as YAML. The order of the jobs is only proven by a run on GitHub.
+- For comparison: seven runs from 2026-11-29 to 2026-12-21 failed at formatting and still used 105 runner minutes in total.
+
 ### Settings in categories, with search and dropdowns, on 2026-12-20
 
 The user asked for the design council's mockup to be built: Settings split into categories in the sidebar, settings search in the toolbar, a searchable language dropdown instead of 87 buttons, dropdowns for long choices, folded-away options, a subtitle preview, and subtitle search languages as chips.

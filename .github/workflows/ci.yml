@@ -51,8 +51,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Formatting takes seconds to check and needs no build, so it runs once,
+  # first. The other jobs, some of them on scarce macOS runners, start only
+  # when it passes.
+  format:
+    name: Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
   transfers:
     name: Crates without desktop / ${{ matrix.os }}
+    needs: format
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -98,6 +117,7 @@ jobs:
   # and start each. macOS has no such build; its app carries FFmpeg.
   ffmpeg-install:
     name: Install FFmpeg as Flick does / ${{ matrix.os }}
+    needs: format
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -134,6 +154,7 @@ jobs:
 
   validate:
     name: Rust / ${{ matrix.os }}
+    needs: format
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -175,14 +196,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.99.0
-          components: rustfmt, clippy
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
 
       # Clippy type-checks every target too, so a separate `cargo check` would
       # only repeat that work.
