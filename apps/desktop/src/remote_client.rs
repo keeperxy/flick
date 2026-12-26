@@ -3913,6 +3913,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn forgotten_server_cannot_repopulate_the_cache_with_a_late_reply() {
+        let data = tempfile::tempdir().unwrap();
+        let cache = cache_dir(data.path());
+        let mut state = RemoteState::with_data_dir(data.path());
+        let mut settings = Settings::default();
+        settings.remote.servers.push(RemoteServer {
+            id: "abc".into(),
+            host: "127.0.0.1".into(),
+            port: fake_server(library(2), Vec::new()),
+            token: TOKEN.into(),
+            ..Default::default()
+        });
+        let request = state
+            .inner
+            .get_mut()
+            .sync(&settings.remote.servers[0])
+            .begin_refresh("abc", &cache)
+            .unwrap();
+        save_cache(&cache, "abc", &library(1)).unwrap();
+        state.remove_server(&mut settings, "abc");
+        let reply = handle(&http_client().unwrap(), request).await;
+        assert!(matches!(&reply, Reply::Library { result: Ok(_), .. }));
+        state.inner.get_mut().apply(reply);
+        assert!(load_caches(&cache).is_empty());
+        assert!(state.servers(&settings).is_empty());
+    }
+
     #[test]
     fn lists_caches_and_fetches_posters_from_a_loopback_server() {
         let data = tempfile::tempdir().unwrap();

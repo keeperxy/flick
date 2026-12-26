@@ -167,7 +167,9 @@ pub(super) async fn prepare(
                         name: tr("Subtitles").into(),
                         language,
                     });
-                    load.active_track_ids.push(1);
+                    if request.tracks.iter().any(|t| t.kind == "sub" && t.selected) {
+                        load.active_track_ids.push(1);
+                    }
                 }
                 Err(error) => tracing::debug!(%error, "Could not share optional subtitles"),
             }
@@ -191,7 +193,7 @@ fn check_compatibility(path: &Path, tracks: &[Track]) -> Result<()> {
         let container = container.to_ascii_uppercase();
         let codecs = match (video, audio) {
             (Some(video), Some(audio)) => format!(
-                "{} and {}",
+                "{} / {}",
                 video.to_ascii_uppercase(),
                 audio.to_ascii_uppercase()
             ),
@@ -199,10 +201,10 @@ fn check_compatibility(path: &Path, tracks: &[Track]) -> Result<()> {
             (None, None) => String::new(),
         };
         let format = match (codecs.is_empty(), container.is_empty()) {
-            (false, false) => format!("{codecs} in {container}"),
+            (false, false) => format!("{codecs} ({container})"),
             (false, true) => codecs,
-            (true, false) => format!("this {container} file"),
-            (true, true) => "this file".into(),
+            (true, false) => container,
+            (true, true) => tr("File").into(),
         };
         bail!(trf(
             "This TV can't play {0}. Try a Cast-ready MP4 (H.264 video and AAC audio).",
@@ -436,7 +438,7 @@ mod tests {
         };
         let error =
             check_compatibility(Path::new("clip.mkv"), std::slice::from_ref(&track)).unwrap_err();
-        assert!(error.to_string().contains("HEVC in MKV"));
+        assert!(error.to_string().contains("HEVC (MKV)"));
         assert!(check_compatibility(Path::new("clip.mp4"), &[track]).is_ok());
     }
 }
