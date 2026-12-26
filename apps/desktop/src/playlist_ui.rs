@@ -67,12 +67,14 @@ impl Flick {
                 let Some((scheme, _)) = url.split_once("://") else {
                     return;
                 };
-                if ![
-                    "http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "mms", "mmsh", "rtp", "udp",
-                    "ftp",
-                ]
-                .iter()
-                .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+                if !(item.direct
+                    && (scheme == "archive" || crate::streams::network_stream(url).is_some()))
+                    && ![
+                        "http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "mms", "mmsh", "rtp",
+                        "udp", "ftp",
+                    ]
+                    .iter()
+                    .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
                 {
                     self.error = Some(trf(
                         "Flick cannot play {0} links from a playlist.",
@@ -138,8 +140,10 @@ impl Flick {
         cx.spawn_in(window, async move |this, cx| {
             let result = match receiver.await {
                 Ok(Ok(Some(mut path))) => {
-                    if path.extension().is_none() {
-                        path.set_extension("m3u8");
+                    if !path.extension().is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u")
+                    }) {
+                        path.as_mut_os_string().push(".m3u8");
                     }
                     cx.background_executor()
                         .spawn(async move {

@@ -444,6 +444,13 @@ fn markup(mut text: &str) -> Result<Caption> {
     let mut caption = Caption::default();
     let (mut bold, mut italic, mut underline) = (false, false, false);
     while !text.is_empty() {
+        if let Some((_, rest)) = text
+            .strip_prefix("{\\")
+            .and_then(|text| text.split_once('}'))
+        {
+            text = rest;
+            continue;
+        }
         if let Some(tag) = text.strip_prefix('<').and_then(|text| text.split_once('>')) {
             match tag.0.to_ascii_lowercase().as_str() {
                 "b" => bold = true,
@@ -477,7 +484,7 @@ fn markup(mut text: &str) -> Result<Caption> {
         }
         let first = text.chars().next().unwrap();
         let end = text[first.len_utf8()..]
-            .find(['<', '&'])
+            .find(['<', '&', '{'])
             .map_or(text.len(), |i| i + first.len_utf8());
         push(&mut caption, &text[..end], bold, italic, underline);
         text = &text[end..];
@@ -702,7 +709,7 @@ fn ass_dialogue(style: &str, margins: &[&str], effect: &str, text: &str) -> Resu
             &mut caption,
             &content
                 .replace("\\N", "\n")
-                .replace("\\n", "\n")
+                .replace("\\n", " ")
                 .replace("\\h", "\u{a0}"),
             bold,
             italic,
@@ -751,6 +758,13 @@ mod tests {
 
     #[test]
     fn ass_reads_plain_dialogue_and_leaves_custom_styles_to_libass() {
+        assert_eq!(markup("A{\\an8}B").unwrap().text, "AB");
+        assert_eq!(
+            ass_dialogue("Default", &["0", "0", "0"], "", "A\\nB\\NC")
+                .unwrap()
+                .text,
+            "A B\nC"
+        );
         let content = concat!(
             "\u{feff}[Script Info]\r\nScriptType: v4.00+\r\n[V4+ Styles]\r\n",
             "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\r\n",

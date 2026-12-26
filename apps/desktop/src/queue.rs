@@ -8,6 +8,7 @@ use flick_core::playlist::{Entry, Location, Playlist};
 
 #[derive(Clone, Debug)]
 pub struct Item {
+    pub direct: bool,
     pub id: u64,
     pub entry: Entry,
 }
@@ -67,6 +68,7 @@ impl Queue {
         self.sequence += 1;
         Item {
             id: self.sequence,
+            direct: false,
             entry,
         }
     }
@@ -110,6 +112,26 @@ impl Queue {
         self.shuffle = false;
         self.continuous = true;
         self.set_items(entries);
+    }
+
+    pub fn replace_media(&mut self, paths: &[PathBuf], archive: bool) {
+        self.replace_entries(
+            paths
+                .iter()
+                .map(|path| {
+                    let item = path.to_string_lossy();
+                    Entry::new(if archive || item.contains("://") {
+                        Location::Url(item.into_owned())
+                    } else {
+                        Location::File(path.clone())
+                    })
+                })
+                .collect(),
+        );
+        for item in &mut self.items {
+            item.direct = true;
+        }
+        self.current = (!self.items.is_empty()).then_some(0);
     }
 
     pub fn as_playlist(&self) -> Playlist {
@@ -215,6 +237,7 @@ impl Queue {
         }
         self.shuffle = on;
         if on {
+            self.ordered = self.items.iter().map(|item| item.id).collect();
             self.shuffle_rest(seed);
         } else {
             let playing = self.playing().map(|item| item.id);
@@ -390,6 +413,20 @@ mod tests {
         assert_eq!(queue_paths(&queue), paths(&["b", "a", "d"]));
         queue.play_next(Path::new("a"));
         assert_eq!(queue_paths(&queue), paths(&["b", "a", "d"]));
+    }
+
+    #[test]
+    fn mixed_launch_advances_to_streams_and_shuffle_preserves_edits() {
+        let mut queue = Queue::default();
+        queue.replace_media(&paths(&["a", "srt://example.invalid:8000", "b"]), false);
+        assert!(matches!(
+            queue.items()[queue.next().unwrap()].entry.location,
+            Location::Url(_)
+        ));
+        queue.move_item(2, -1);
+        queue.set_shuffle(true, 23);
+        queue.set_shuffle(false, 0);
+        assert_eq!(queue.items()[1].path(), Some(Path::new("b")));
     }
 
     #[test]

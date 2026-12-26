@@ -55,6 +55,7 @@ pub enum Command {
     /// Download a subtitle next to its video, or into `fallback` when that
     /// folder cannot be written.
     SubtitleDownload {
+        generation: u64,
         key: String,
         result: SubtitleResult,
         folder: PathBuf,
@@ -117,7 +118,7 @@ pub enum Event {
         generation: u64,
         result: Result<Vec<SubtitleResult>, String>,
     },
-    SubtitleSaved(Result<PathBuf, String>),
+    SubtitleSaved(u64, Result<PathBuf, String>),
     Search {
         generation: u64,
         result: Result<SearchResults, String>,
@@ -1281,6 +1282,7 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
             });
         }
         Command::SubtitleDownload {
+            generation,
             key,
             result,
             folder,
@@ -1317,7 +1319,7 @@ fn subtitles(command: Command, events: &mpsc::Sender<Event>) -> Option<Command> 
                         &[&format_args!("{:#}", e)],
                     )
                 });
-                let _ = events.send(Event::SubtitleSaved(saved));
+                let _ = events.send(Event::SubtitleSaved(generation, saved));
             });
         }
         command => return Some(command),

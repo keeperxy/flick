@@ -2212,6 +2212,7 @@ pub(crate) mod mac {
                 muted: self.muted,
                 speed: self.speed,
                 sub_delay: self.subtitles.delay,
+                pixel_aspect: self.probe.video.pixel_aspect,
                 secondary_sid: self.subtitles.secondary(),
                 tracks,
                 chapters: self.chapters.clone(),

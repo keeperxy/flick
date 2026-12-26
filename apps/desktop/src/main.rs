@@ -122,7 +122,20 @@ fn main() -> anyhow::Result<()> {
             )
         )
     });
-    match (!command_line).then(logs::open).flatten() {
+    let launch = if command_line {
+        None
+    } else {
+        let launch = cli::parse(std::env::args_os().skip(1))?;
+        let media = launch.media_paths();
+        if launch.can_forward() && !media.is_empty() && cli::hand_to_running(&media) {
+            return Ok(());
+        }
+        Some(launch)
+    };
+    let primary = launch
+        .as_ref()
+        .and_then(|launch| (!launch.new_instance).then(cli::claim_instance).flatten());
+    match primary.is_some().then(logs::open).flatten() {
         Some(file) => {
             use tracing_subscriber::fmt::writer::MakeWriterExt;
             tracing_subscriber::fmt()
@@ -166,19 +179,17 @@ fn main() -> anyhow::Result<()> {
     if first.as_deref().is_some_and(|s| s == "--benchmark") {
         return benchmark::run(benchmark::Options::parse(args)?);
     }
-    let launch = cli::parse(first.into_iter().chain(args))?;
+    let launch = launch.expect("special command handled above");
     let media = launch.media_paths();
-    // A Flick already running opens them instead, as VLC's one instance.
-    if !launch.new_instance && !media.is_empty() && cli::hand_to_running(&media) {
-        return Ok(());
-    }
     let path = media.first().cloned();
     cli::set_launch(launch);
     let app = Application::new().with_assets(assets::Assets);
     // Finder's Open With and dropping files on the Dock icon arrive here.
     app.on_open_urls(ui::queue_open_urls);
     app.run(move |cx: &mut App| {
-        cli::listen_for_launches();
+        if let Some(lock) = primary {
+            cli::listen_for_launches(lock);
+        }
         input::init(cx);
         shutdown::init(cx);
         // ⌘Q on macOS, Ctrl+Q elsewhere. Clean up services off the UI thread

@@ -132,6 +132,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch> {
 }
 
 impl Launch {
+    // The handoff protocol only carries media. A launch with playback
+    // options must apply them in its own player.
+    pub fn can_forward(&self) -> bool {
+        self == &Self {
+            media: self.media.clone(),
+            ..Self::default()
+        }
+    }
+
     fn merge(&mut self, other: Launch) {
         self.media.extend(other.media);
         self.fullscreen |= other.fullscreen;
@@ -239,9 +248,23 @@ fn open_launch(paths: Vec<PathBuf>) {
     crate::ui::queue_open_paths(paths);
 }
 
+/// Only the owner may rotate the primary log or replace an abandoned socket.
+pub fn claim_instance() -> Option<std::fs::File> {
+    let dir = crate::remote_client::default_data_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"))
+        .ok()?;
+    fs2::FileExt::try_lock_exclusive(&file).ok()?;
+    Some(file)
+}
+
 /// Listens for later launches' media and opens them here, through the
 /// same queue as files opened from Finder.
-pub fn listen_for_launches() {
+pub fn listen_for_launches(lock: std::fs::File) {
     #[cfg(unix)]
     {
         let path = socket_path();
@@ -257,6 +280,7 @@ pub fn listen_for_launches() {
         let _ = std::thread::Builder::new()
             .name("flick-instance".into())
             .spawn(move || {
+                let _lock = lock;
                 for stream in listener.incoming().flatten() {
                     open_launch(read_launch(stream, None));
                 }
@@ -285,6 +309,7 @@ pub fn listen_for_launches() {
         let _ = std::thread::Builder::new()
             .name("flick-instance".into())
             .spawn(move || {
+                let _lock = lock;
                 for stream in listener.incoming().flatten() {
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                     open_launch(read_launch(stream, Some(secret.as_str())));
@@ -335,6 +360,8 @@ mod tests {
         ]))
         .unwrap();
         assert!(launch.fullscreen && launch.play_and_exit);
+        assert!(!launch.can_forward());
+        assert!(Launch::default().can_forward());
         assert_eq!(launch.start, Some(90.));
         assert_eq!(launch.volume, Some(150.));
         assert_eq!(launch.speed, Some(2.));

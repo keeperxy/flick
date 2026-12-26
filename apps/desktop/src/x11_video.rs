@@ -451,6 +451,7 @@ pub struct Presenter {
     surface: EglSurface,
     allocator: SharedTextureAllocator,
     slots: Vec<Slot>,
+    extra_import_failed: bool,
     /// The size every texture in `slots` has.
     texture_size: (u32, u32),
     /// The size libmpv draws at, in each texture's top-left corner.
@@ -508,6 +509,7 @@ impl Presenter {
             surface: ptr::null_mut(),
             allocator: layer.allocator.clone(),
             slots: Vec::new(),
+            extra_import_failed: false,
             texture_size: (0, 0),
             size: (1, 1),
             drawn: None,
@@ -874,6 +876,7 @@ impl Presenter {
             self.release(slot);
         }
         self.texture_size = wanted;
+        self.extra_import_failed = false;
         Ok(())
     }
 
@@ -886,7 +889,7 @@ impl Presenter {
                 self.starved.set(false);
                 return Ok(Some(index));
             }
-            if self.slots.len() < MAX_TEXTURES {
+            if self.slots.len() < MAX_TEXTURES && !self.extra_import_failed {
                 match self.import(self.texture_size) {
                     Ok(slot) => {
                         self.slots.push(slot);
@@ -894,6 +897,7 @@ impl Presenter {
                     }
                     // With a texture to come back to, wait for it instead.
                     Err(error) if !self.slots.is_empty() => {
+                        self.extra_import_failed = true;
                         tracing::warn!(
                             error = format!("{error:#}"),
                             "Could not make another video texture"

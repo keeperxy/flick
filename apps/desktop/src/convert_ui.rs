@@ -233,6 +233,7 @@ impl Flick {
 
     /// Streams the playing file as it is.
     pub(super) fn start_stream(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.stream_request = self.stream_request.wrapping_add(1);
         match crate::stream_out::StreamOut::start(path, self.browser_page()) {
             Ok(stream) => {
                 self.stream_out = Some(stream);
@@ -248,6 +249,8 @@ impl Flick {
     pub(super) fn start_converted_stream(&mut self, input: String, cx: &mut Context<Self>) {
         let from = self.snapshot.position;
         let title = self.browser_page().title;
+        self.stream_request = self.stream_request.wrapping_add(1);
+        let request = self.stream_request;
         self.stream_out = None;
         self.show_status(tr("Starting the converted stream"));
         cx.notify();
@@ -259,6 +262,9 @@ impl Flick {
                     })
                     .await;
             let _ = this.update(cx, |this, cx| {
+                if this.stream_request != request || this.quitting {
+                    return;
+                }
                 match started {
                     Ok(stream) => {
                         this.stream_out = Some(stream);
@@ -286,10 +292,18 @@ impl Flick {
         };
         let profile = self.convert_profile;
         let title = self.source().map(Source::title).unwrap_or_default();
-        let stem = std::path::Path::new(&title)
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().into_owned())
-            .unwrap_or(title);
+        let original = self
+            .source()
+            .and_then(Source::local_path)
+            .map(std::path::Path::to_path_buf);
+        let stem = if original.is_some() {
+            std::path::Path::new(&title)
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or(title)
+        } else {
+            title.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-")
+        };
         let name = format!("{stem} (converted).{}", profile.extension());
         let folder = self
             .path
@@ -306,7 +320,12 @@ impl Flick {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                if this.path.as_deref() == Some(output.as_path()) {
+                if this.convert.is_some() || this.quitting {
+                    return;
+                }
+                if original.iter().chain(this.path.iter()).any(|source| {
+                    source == &output || same_file::is_same_file(source, &output).unwrap_or(false)
+                }) {
                     this.error = Some(tr("Choose another file; this one is playing.").into());
                 } else {
                     match ConvertJob::start(input, output, profile) {

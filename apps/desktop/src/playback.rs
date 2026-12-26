@@ -67,6 +67,7 @@ pub enum VideoTexture {}
 
 #[derive(Clone, Debug)]
 pub struct PlaybackSnapshot {
+    pub pixel_aspect: f64,
     pub paused: bool,
     pub position: f64,
     pub duration: f64,
@@ -100,6 +101,7 @@ pub struct Chapter {
 impl Default for PlaybackSnapshot {
     fn default() -> Self {
         Self {
+            pixel_aspect: 1.0,
             paused: false,
             position: 0.0,
             duration: 0.0,
@@ -1666,6 +1668,7 @@ impl Player {
                 .filter(|value| value.is_finite())
         };
         PlaybackSnapshot {
+            pixel_aspect: number("video-params/par", 1.0),
             paused: flag("pause"),
             position: number("time-pos", 0.0).max(0.0),
             duration: number("duration", 0.0).max(0.0),
@@ -2422,6 +2425,9 @@ impl Player {
         if let Some(thread) = self.render_thread.borrow().as_ref() {
             thread.shared.update(|state| {
                 let changed = state.target != target;
+                if changed && (state.target.0 == 0 || state.target.1 == 0) {
+                    state.redraw = true;
+                }
                 state.target = target;
                 changed
             });

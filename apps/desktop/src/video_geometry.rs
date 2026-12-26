@@ -61,21 +61,6 @@ pub fn layout(host: (u32, u32), video: VideoSize, geometry: Geometry) -> Option<
     if host.0 == 0 || host.1 == 0 || !video.supports_layout() {
         return None;
     }
-    let rotation = (video.rotation + geometry.rotation) % 360;
-    let (x, y, w, h) =
-        crop_pixels(video.pixels, geometry.crop, rotation).unwrap_or((0, 0, width, height));
-    let mut crop = match rotation {
-        90 => (height - y - h, x, h, w),
-        180 => (width - x - w, height - y - h, w, h),
-        270 => (y, width - x - w, h, w),
-        _ => (x, y, w, h),
-    };
-    let full = if rotation % 180 == 90 {
-        (height, width)
-    } else {
-        (width, height)
-    };
-
     let pixel_aspect = ASPECTS
         .get(geometry.aspect)
         .and_then(|(_, value)| {
@@ -88,6 +73,21 @@ pub fn layout(host: (u32, u32), video: VideoSize, geometry: Geometry) -> Option<
         .map_or(video.pixel_aspect, |aspect| {
             aspect * f64::from(height) / f64::from(width)
         });
+    let rotation = (video.rotation + geometry.rotation) % 360;
+    let (x, y, w, h) = crop_pixels(video.pixels, geometry.crop, rotation, pixel_aspect)
+        .unwrap_or((0, 0, width, height));
+    let mut crop = match rotation {
+        90 => (height - y - h, x, h, w),
+        180 => (width - x - w, height - y - h, w, h),
+        270 => (y, width - x - w, h, w),
+        _ => (x, y, w, h),
+    };
+    let full = if rotation % 180 == 90 {
+        (height, width)
+    } else {
+        (width, height)
+    };
+
     // libmpv expands only the narrower pixel dimension, rounding down to
     // whole display pixels before it fits the result to the window.
     let display = (
@@ -566,7 +566,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(stretched.visible, rect(0., 165., 480., 270.));
+        // The crop describes the displayed ratio even after a pixel-aspect override.
+        assert_eq!(stretched.visible, turned.visible);
+        assert_ne!(stretched.layer_size, turned.layer_size);
     }
 
     #[test]

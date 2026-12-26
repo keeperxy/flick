@@ -108,7 +108,6 @@ impl Worker {
         self.request(async move {
             let _permit = limit.acquire().await?;
             let mut response = reqwest::Client::builder()
-                .no_proxy()
                 .timeout(Duration::from_secs(6))
                 .build()?
                 .get(url)
@@ -270,12 +269,17 @@ pub(crate) async fn connect_share(share: Share) -> Result<()> {
     let opener = "explorer";
     let mut command = std::process::Command::new(opener);
     command.arg(share.url.as_str());
-    let status = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::process::Command::from(command).status(),
-    )
-    .await
-    .context("waiting for the system to open the share")??;
+    let mut child = tokio::process::Command::from(command).spawn()?;
+    let status = match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
+        Ok(status) => status?,
+        Err(_) if opener == "xdg-open" => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            return Ok(());
+        }
+        Err(error) => return Err(error).context("waiting for the system to open the share"),
+    };
     // Explorer can return 1 after handing the request to the existing shell.
     ensure!(
         status.success() || (cfg!(windows) && status.code() == Some(1)),

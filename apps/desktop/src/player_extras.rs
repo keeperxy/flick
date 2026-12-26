@@ -89,6 +89,7 @@ impl Flick {
             self.error = Some(tr("The recording's path is not valid text.").into());
             return;
         };
+        self.error = None;
         self.property("stream-record", target, cx);
         if self.error.is_none() {
             self.recording = Some(path);
@@ -127,7 +128,12 @@ impl Flick {
             None => false,
             Some(Sleep::At(at)) => Instant::now() >= at,
             Some(Sleep::EndOfVideo) => ended,
-            Some(Sleep::EndOfQueue) => ended && self.queue.next().is_none() && !self.queue.repeat,
+            Some(Sleep::EndOfQueue) => {
+                ended
+                    && (self.queue.next().is_none()
+                        || (self.queue.is_folder() && !self.store.data.appearance.autoplay_next))
+                    && !self.queue.repeat
+            }
         };
         if !due {
             return false;
@@ -152,8 +158,8 @@ impl Flick {
     /// repeat, fullscreen, picture in picture, and play-and-exit.
     pub(super) fn apply_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let launch = crate::cli::launch();
-        for path in launch.media_paths().iter().skip(1) {
-            self.queue.add(path);
+        if launch.media.len() > 1 {
+            self.queue.replace_media(&launch.media_paths(), false);
         }
         if let Some(start) = launch.start {
             self.handle(Control::SeekTo(start), window, cx);
@@ -379,26 +385,38 @@ impl Flick {
         }
         for (index, bookmark) in bookmarks.into_iter().enumerate() {
             let time = bookmark.time;
+            let id: ElementId = ("bookmark", index).into();
             panel = panel.child(
                 h_flex()
                     .gap_1()
                     .child(
-                        div()
-                            .id(("bookmark", index))
-                            .flex_1()
-                            .min_w(px(0.))
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(t.radius))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.control_hover))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(bookmark.name)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.handle(Control::SeekTo(time), window, cx)
-                            })),
+                        self.focusable(
+                            div()
+                                .id(id.clone())
+                                .flex_1()
+                                .min_w(px(0.))
+                                .px_2()
+                                .py_1p5()
+                                .rounded(px(t.radius))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.control_hover))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(bookmark.name.clone())
+                                .a11y_click(
+                                    A11y::button(id.clone(), &bookmark.name)
+                                        .focus(self.control_handle(&id, cx)),
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.handle(Control::SeekTo(time), window, cx)
+                                    }),
+                                ),
+                            &id,
+                            None,
+                            t.radius,
+                            (0., 0.),
+                            cx,
+                        ),
                     )
                     .child(self.icon_button(
                         ("bookmark-remove", index),
@@ -598,7 +616,15 @@ impl Flick {
         if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
             return None;
         }
-        Some((y * 4.).floor() as u8 * 4 + (x * 4.).floor() as u8)
+        let mut row = (y * 4.).floor() as u8;
+        let mut column = (x * 4.).floor() as u8;
+        if self.video_adjust.flip {
+            row = 3 - row;
+        }
+        if self.video_adjust.mirror {
+            column = 3 - column;
+        }
+        Some(row * 4 + column)
     }
 }
 

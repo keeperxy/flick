@@ -103,16 +103,26 @@ impl NowPlaying {
     }
 }
 
+fn estimated_position(info: &Info, at: std::time::Instant) -> f64 {
+    let position = info.position
+        + if info.playing {
+            at.elapsed().as_secs_f64() * info.speed
+        } else {
+            0.
+        };
+    if info.duration > 0. {
+        position.min(info.duration)
+    } else {
+        position
+    }
+}
+
 /// Whether `next` differs from what was sent by more than the time since.
 fn needs_update(sent: Option<&(Info, std::time::Instant)>, next: Option<&Info>) -> bool {
     match (sent, next) {
         (None, None) => false,
         (Some((sent, at)), Some(next)) => {
-            let expected = if sent.playing {
-                sent.position + at.elapsed().as_secs_f64() * sent.speed
-            } else {
-                sent.position
-            };
+            let expected = estimated_position(sent, *at);
             sent.title != next.title
                 || sent.playing != next.playing
                 || (sent.speed - next.speed).abs() > 0.001
@@ -360,6 +370,7 @@ mod platform {
 
     struct Player {
         commands: Commands,
+        at: std::time::Instant,
         info: Option<Info>,
     }
 
@@ -437,7 +448,9 @@ mod platform {
         fn set_volume(&mut self, _volume: f64) {}
         #[zbus(property(emits_changed_signal = "false"))]
         fn position(&self) -> i64 {
-            self.info.as_ref().map_or(0, |info| micros(info.position))
+            self.info
+                .as_ref()
+                .map_or(0, |info| micros(super::estimated_position(info, self.at)))
         }
         #[zbus(property)]
         fn minimum_rate(&self) -> f64 {
@@ -493,6 +506,7 @@ mod platform {
                         Player {
                             commands: commands.clone(),
                             info: None,
+                            at: std::time::Instant::now(),
                         },
                     )?
                     .build()
@@ -515,10 +529,13 @@ mod platform {
             let seeked = {
                 let mut state = player.get_mut();
                 let jumped = match (&state.info, &info) {
-                    (Some(old), Some(new)) => (old.position - new.position).abs() > 1.5,
+                    (Some(old), Some(new)) => {
+                        (super::estimated_position(old, state.at) - new.position).abs() > 1.5
+                    }
                     _ => false,
                 };
                 state.info = info.clone();
+                state.at = std::time::Instant::now();
                 jumped
             };
             let emitter = player.signal_emitter();

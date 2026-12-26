@@ -240,6 +240,7 @@ impl Flick {
     /// from the keyboard.
     pub(super) fn palette_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.palette.as_ref().map(|palette| palette.selected) {
+            let index = index.min(self.palette_items(cx).len().saturating_sub(1));
             self.run_palette(index, palette_choice(None), window, cx);
         }
     }
@@ -351,7 +352,7 @@ impl Flick {
                 icon: "history",
                 title: trf("Go to {0}", &[&format_time(seconds)]).into(),
                 detail: (self.snapshot.duration > 0.)
-                    .then(|| format!("of {}", format_time(self.snapshot.duration)).into()),
+                    .then(|| trf("of {0}", &[&format_time(self.snapshot.duration)]).into()),
                 keys: None,
                 verb: tr("Go"),
                 action: Action::Control(Control::SeekTo(seconds)),
@@ -405,22 +406,6 @@ impl Flick {
                 action: Action::Play(path),
             });
         }
-        #[cfg(target_os = "macos")]
-        items.extend(capture_items().filter(|item| {
-            matches(&item.title) || item.detail.as_ref().is_some_and(|detail| matches(detail))
-        }));
-        #[cfg(target_os = "macos")]
-        if self.is_capturing() && matches(tr("Stop Capture")) {
-            items.push(Item {
-                section: tr("Commands"),
-                icon: "x",
-                title: tr("Stop Capture").into(),
-                detail: None,
-                keys: None,
-                verb: tr("Stop"),
-                action: Action::StopCapture,
-            });
-        }
         match self.palette_online(&query) {
             Some(Online::Searching(results) | Online::Found(results)) => {
                 for (index, result) in results.iter().enumerate() {
@@ -459,6 +444,22 @@ impl Flick {
             }),
             // Shown as a line under the section, not as a row to choose.
             Some(Online::NoResults) | None => {}
+        }
+        #[cfg(target_os = "macos")]
+        items.extend(capture_items().filter(|item| {
+            matches(&item.title) || item.detail.as_ref().is_some_and(|detail| matches(detail))
+        }));
+        #[cfg(target_os = "macos")]
+        if self.is_capturing() && matches(tr("Stop Capture")) {
+            items.push(Item {
+                section: tr("Commands"),
+                icon: "x",
+                title: tr("Stop Capture").into(),
+                detail: None,
+                keys: None,
+                verb: tr("Stop"),
+                action: Action::StopCapture,
+            });
         }
         items.extend(
             self.palette_commands()
@@ -729,7 +730,7 @@ impl Flick {
             ),
             command(
                 "play",
-                "Play Folder…",
+                tr("Play Folder…"),
                 None,
                 Action::Control(Control::PlayFolder),
             ),
@@ -747,7 +748,7 @@ impl Flick {
             ),
             command(
                 "x",
-                "Remove Everything from Library…",
+                tr("Remove Everything from Library…"),
                 None,
                 Action::Control(Control::RemoveAll),
             ),

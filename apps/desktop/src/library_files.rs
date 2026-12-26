@@ -886,10 +886,16 @@ fn run(shared: Arc<Shared>) {
         } else if focused {
             work.full();
         }
-        if watch_error {
+        // A removed directory can lose its native watch silently. Reopen
+        // watches on focus and periodic retry even for unchanged path names.
+        if watch_error || focused || now >= next_watch_retry {
             fallback.extend(watches.drain());
             watcher = None;
-            next_watch_retry = now + FOCUS_INTERVAL;
+            next_watch_retry = if watch_error {
+                now + FOCUS_INTERVAL
+            } else {
+                now
+            };
         }
         if watches_changed || focused || now >= next_watch_retry {
             install_watches(&shared, &mut watcher, &mut watches, &mut fallback);
@@ -1288,7 +1294,7 @@ fn linux_trash(path: &Path) -> io::Result<()> {
                 Ok(metadata) => {
                     if metadata.dev() == device {
                         match fs::create_dir_all(&data_home) {
-                            Ok(()) => candidates.push(data_home.join("Trash")),
+                            Ok(()) => candidates.push((data_home.join("Trash"), None)),
                             Err(error) => errors.push(io::Error::new(
                                 error.kind(),
                                 trf("Could not create {0}: {1}", &[&data_home.display(), &error]),
@@ -1320,17 +1326,17 @@ fn linux_trash(path: &Path) -> io::Result<()> {
     {
         let shared = root.join(".Trash");
         match linux_shared_trash(&shared, device, uid) {
-            Ok(()) => candidates.push(shared.join(uid.to_string())),
+            Ok(()) => candidates.push((shared.join(uid.to_string()), Some(root.clone()))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => errors.push(error),
         }
-        candidates.push(root.join(format!(".Trash-{uid}")));
+        candidates.push((root.join(format!(".Trash-{uid}")), Some(root.clone())));
     }
-    for root in candidates {
+    for (root, mount) in candidates {
         // Directory setup may fail and try another native location. Once a
         // move is attempted, return its result without trying a different move.
         match linux_trash_directories(&root, device, uid) {
-            Ok(()) => return linux_trash_move(path, &root, device),
+            Ok(()) => return linux_trash_move(path, &root, device, mount.as_deref()),
             Err(error) => errors.push(error),
         }
     }
@@ -1422,7 +1428,7 @@ fn linux_trash_directories(root: &Path, device: u64, uid: u32) -> io::Result<()>
 }
 
 #[cfg(target_os = "linux")]
-fn linux_trash_move(path: &Path, root: &Path, device: u64) -> io::Result<()> {
+fn linux_trash_move(path: &Path, root: &Path, device: u64, mount: Option<&Path>) -> io::Result<()> {
     use std::{
         ffi::{CString, OsString},
         io::Write,
@@ -1448,7 +1454,11 @@ fn linux_trash_move(path: &Path, root: &Path, device: u64) -> io::Result<()> {
     // Leave space for a collision suffix and the .trashinfo extension.
     let filename = &filename[..filename.len().min(200)];
     let mut encoded = String::new();
-    for byte in path.as_os_str().as_bytes() {
+    let recorded = match mount {
+        Some(root) => path.strip_prefix(root).map_err(io::Error::other)?,
+        None => path,
+    };
+    for byte in recorded.as_os_str().as_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-_.~".contains(byte) {
             encoded.push(*byte as char);
         } else {
@@ -1588,6 +1598,8 @@ impl Mounts {
                     local,
                 ));
             }
+            // Overmounts follow their stubs in mountinfo. Prefer the visible entry.
+            entries.reverse();
             entries.sort_by_key(|(path, _, _)| std::cmp::Reverse(path.as_os_str().len()));
             Self { entries }
         }
@@ -2438,7 +2450,7 @@ mod tests {
         linux_trash_directories(&root, device, unsafe { libc::geteuid() }).unwrap();
         let collision = root.join("files").join(path.file_name().unwrap());
         fs::write(&collision, b"previously trashed generated fixture").unwrap();
-        linux_trash_move(&path, &root, device).unwrap();
+        linux_trash_move(&path, &root, device, Some(temp.path())).unwrap();
         assert!(!path.exists());
         assert_eq!(
             fs::read(collision).unwrap(),
@@ -2451,7 +2463,7 @@ mod tests {
             .collect();
         assert_eq!(info.len(), 1);
         let info = fs::read_to_string(&info[0]).unwrap();
-        assert!(info.contains("generated%20%FF.mp4"));
+        assert!(info.contains("Path=generated%20%FF.mp4"));
         assert!(info.contains("DeletionDate="));
     }
 
@@ -2469,7 +2481,7 @@ mod tests {
             "this Linux fixture needs /dev/shm on another device"
         );
         linux_trash_directories(&root, other_device, unsafe { libc::geteuid() }).unwrap();
-        let error = linux_trash_move(&path, &root, device).unwrap_err();
+        let error = linux_trash_move(&path, &root, device, None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::CrossesDevices);
         assert_eq!(fs::read(&path).unwrap(), b"generated local media fixture");
         assert_eq!(fs::read_dir(root.join("files")).unwrap().count(), 0);

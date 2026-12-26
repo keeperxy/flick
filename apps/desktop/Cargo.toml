@@ -43,6 +43,8 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+encoding_rs = "0.8"
+same-file = "1"
 # Windows paths without the verbatim prefix canonicalize() adds.
 dunce = "1.0.5"
 flick-cast.workspace = true
@@ -56,7 +58,7 @@ flick-torrent.workspace = true
 anyhow.workspace = true
 # Serves Stream on this network's player page and conversions.
 axum.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 directories.workspace = true
 fs2.workspace = true
 flate2 = "1.1"

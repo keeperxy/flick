@@ -597,6 +597,7 @@ pub struct Target {
     pub file_rotation: u16,
     /// The video's stored size before rotation, when known.
     pub size: Option<(u32, u32)>,
+    pub pixel_aspect: f64,
     /// The video area's width over its height, for a 360° view, which
     /// takes the window's shape.
     pub area_aspect: Option<f32>,
@@ -848,7 +849,7 @@ impl VideoAdjust {
             // commas inside FFmpeg's expressions out of mpv's filter list.
             let ratio = number(*ratio);
             filters.push(format!(
-                "crop=w=[min(iw,ih*{ratio})]:h=[min(ih,iw/{ratio})]"
+                "crop=w=[min(iw,ih*{ratio}/if(gt(sar,0),sar,1))]:h=[min(ih,iw*if(gt(sar,0),sar,1)/{ratio})]"
             ));
         }
         if self.flip {
@@ -885,10 +886,14 @@ impl VideoAdjust {
             // FFmpeg's v360, on the CPU: a 16:9 window at 1920×1080.
             filters.push(format!(
                 "v360=input=e:output=flat:yaw={}:pitch={}:h_fov={}:v_fov={}:w=1920:h=1080",
-                view.yaw,
+                (view.yaw + 180).rem_euclid(360) - 180,
                 view.pitch,
                 view.fov,
-                number(f64::from(view.fov) * 9. / 16.)
+                number(
+                    2. * ((f64::from(view.fov).to_radians() / 2.).tan() * 9. / 16.)
+                        .atan()
+                        .to_degrees()
+                )
             ));
         }
         filters.join(",")
@@ -915,10 +920,14 @@ impl VideoAdjust {
     /// the largest centered area of the crop's shape as shown, so a quarter
     /// turn inverts the shape. Empty for no crop or an unknown size.
     fn gpu_crop(&self, target: Target) -> String {
-        let Some((x, y, width, height)) = target
-            .size
-            .and_then(|size| crop_pixels(size, self.crop, target.file_rotation + self.rotation))
-        else {
+        let Some((x, y, width, height)) = target.size.and_then(|size| {
+            crop_pixels(
+                size,
+                self.crop,
+                target.file_rotation + self.rotation,
+                target.pixel_aspect,
+            )
+        }) else {
             return String::new();
         };
         format!("{width}x{height}+{x}+{y}")
@@ -1057,6 +1066,7 @@ pub fn crop_pixels(
     (width, height): (u32, u32),
     crop: usize,
     rotation: u16,
+    pixel_aspect: f64,
 ) -> Option<(u32, u32, u32, u32)> {
     let ratio = CROPS.get(crop)?.1?;
     if width == 0 || height == 0 {
@@ -1064,6 +1074,11 @@ pub fn crop_pixels(
     }
     let ratio = if rotation % 180 == 90 {
         1. / ratio
+    } else {
+        ratio
+    };
+    let ratio = if pixel_aspect.is_finite() && pixel_aspect > 0. {
+        ratio / pixel_aspect
     } else {
         ratio
     };
@@ -1221,6 +1236,7 @@ mod tests {
         Target {
             gpu: true,
             file_rotation: 0,
+            pixel_aspect: 1.0,
             size: Some(size),
             area_aspect: None,
             software_decoding: false,
@@ -1348,10 +1364,17 @@ mod tests {
         };
         assert_eq!(
             adjust.filters(90),
-            "transpose=clock,crop=w=[min(iw,ih*1.333)]:h=[min(ih,iw/1.333)]"
+            "transpose=clock,crop=w=[min(iw,ih*1.333/if(gt(sar,0),sar,1))]:h=[min(ih,iw*if(gt(sar,0),sar,1)/1.333)]"
         );
         // A 4:3 window into a 1920×1080 picture, then the same shape as
         // shown on a phone video stored sideways.
+        assert_eq!(
+            adjust.gpu_crop(Target {
+                pixel_aspect: 16. / 15.,
+                ..gpu((720, 576))
+            }),
+            "720x576+0+0"
+        );
         assert_eq!(adjust.gpu_crop(gpu((1920, 1080))), "1440x1080+240+0");
         let turned = Target {
             file_rotation: 90,
@@ -1509,7 +1532,7 @@ mod tests {
         assert!(
             adjust
                 .filters(0)
-                .starts_with("v360=input=e:output=flat:yaw=330:pitch=90")
+                .starts_with("v360=input=e:output=flat:yaw=-30:pitch=90")
         );
         adjust.toggle_view360();
         assert!(adjust.is_default());
