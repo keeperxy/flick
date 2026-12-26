@@ -120,6 +120,7 @@ struct PlayerScreen: View {
     private func openIfNeeded() async {
         let quality = session.quality
         guard openedQuality != quality else { return }
+        openedQuality = nil
         await session.open()
         if !Task.isCancelled { openedQuality = quality }
     }

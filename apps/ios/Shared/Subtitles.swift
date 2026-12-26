@@ -32,9 +32,9 @@ struct SubtitleCues {
     }
 
     init(data: Data, extension fileExtension: String) throws {
-        guard let input = String(data: data, encoding: .utf8)
-            ?? String(data: data, encoding: .utf16)
-            ?? String(data: data, encoding: .windowsCP1252) else {
+        let utf16 = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
+        guard let input = utf16 ? String(data: data, encoding: .utf16)
+            : (String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)) else {
             throw ParseError.unsupported
         }
         let text = input.replacingOccurrences(of: "\r\n", with: "\n")
@@ -138,6 +138,7 @@ struct SubtitleCues {
 
     private static func plainText(_ text: String) -> String {
         text.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\{\\[^}]*\}"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&nbsp;", with: " ")

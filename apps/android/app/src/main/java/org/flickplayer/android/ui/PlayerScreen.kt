@@ -88,7 +88,7 @@ fun PlayerScreen(
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
     // An open menu keeps the bar, and its menu, on screen past the controls' timeout.
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(inPictureInPicture) { mutableStateOf(false) }
     var playerView by remember { mutableStateOf<FlickPlayerView?>(null) }
     var videoRect by remember { mutableStateOf<Rect?>(null) }
     var seekFeedback by remember(session) { mutableStateOf<SeekFeedback?>(null) }
@@ -122,8 +122,8 @@ fun PlayerScreen(
     val buffering = rememberDelayedVisibility(session.buffering && session.error == null, key = session)
     BackHandler(onBack = onClose)
     ImmersiveMode()
-    LaunchedEffect(session, session.videoAspect, session.isPlaying, videoRect) {
-        onPictureInPicture(session.videoAspect, session.isPlaying, videoRect)
+    LaunchedEffect(session, session.videoAspect, session.pauseAvailable, videoRect) {
+        onPictureInPicture(session.videoAspect, session.pauseAvailable, videoRect)
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {

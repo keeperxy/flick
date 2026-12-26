@@ -96,6 +96,14 @@ final class RemoteClientTests: XCTestCase {
     }
 
     func testPlainSubtitleFormats() throws {
+        let srt = "1\n00:00:01,000 --> 00:00:03,000\n{\\an8}Café\n"
+        var legacy = try XCTUnwrap(srt.data(using: .windowsCP1252))
+        if legacy.count % 2 != 0 { legacy.append(10) }
+        let legacyCues = try SubtitleCues(data: legacy, extension: "srt")
+        XCTAssertEqual(legacyCues.text(at: 2), "Café")
+        let unicode = try SubtitleCues(data: XCTUnwrap(srt.data(using: .utf16)), extension: "srt")
+        XCTAssertEqual(unicode.text(at: 2), "Café")
+
         let vtt = "WEBVTT\r\n\r\n00:01.500 --> 00:03.000 align:start\r\n<i>One</i>\r\nTwo\r\n"
         let cues = try SubtitleCues(data: Data(vtt.utf8), extension: "vtt")
         XCTAssertNil(cues.text(at: 1))

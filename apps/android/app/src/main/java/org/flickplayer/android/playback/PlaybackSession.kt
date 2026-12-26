@@ -99,6 +99,8 @@ class PlaybackSession(
     var selectedSubtitle by mutableStateOf<SubtitleTrack?>(null)
         private set
     var subtitleError by mutableStateOf<String?>(null)
+    var pauseAvailable by mutableStateOf(false)
+        private set
     var isPlaying by mutableStateOf(false)
         private set
     var videoAspect by mutableStateOf<Rational?>(null)
@@ -133,6 +135,10 @@ class PlaybackSession(
     }
 
     private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            pauseAvailable = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_READY -> if (!ready) {
@@ -243,7 +249,11 @@ class PlaybackSession(
     }
 
     fun togglePlay() {
-        if (player.isPlaying) player.pause() else player.play()
+        if (player.playbackState == Player.STATE_ENDED) {
+            ended = false
+            player.seekTo(0)
+            player.play()
+        } else if (player.playWhenReady) player.pause() else player.play()
     }
 
     /** Whether a double-tap can seek: the video is open, without an error, and seekable. */

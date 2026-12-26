@@ -1,5 +1,7 @@
 package org.flickplayer.android.remote
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -69,7 +71,7 @@ class RemoteClient(
 
     suspend fun poster(id: String): ByteArray = send(listOf("poster", id))
 
-    suspend fun subtitle(id: String, track: SubtitleTrack): ByteArray = send(listOf("subtitles", id) + track.path)
+    suspend fun subtitle(id: String, track: SubtitleTrack): ByteArray = send(listOf("subtitles", id) + track.path, extracting = track.source is SubtitleTrack.Source.Embedded)
 
     suspend fun saveProgress(id: String, progress: PlaybackProgress): PlaybackProgress {
         val body = Http.json.encodeToString(PlaybackProgress.serializer(), progress)
@@ -112,6 +114,7 @@ class RemoteClient(
         method: String = "GET",
         body: String? = null,
         pairing: Boolean = false,
+        extracting: Boolean = false,
     ): ByteArray {
         val request = Request.Builder()
             .url(address.url(listOf("v1") + path))
@@ -119,13 +122,17 @@ class RemoteClient(
             .apply { token?.let { header("Authorization", "Bearer $it") } }
             .build()
         val response = try {
-            http.newCall(request).await()
+            val client = if (extracting) http.newBuilder()
+                .readTimeout(310, TimeUnit.SECONDS)
+                .callTimeout(330, TimeUnit.SECONDS)
+                .build() else http
+            client.newCall(request).await()
         } catch (_: IOException) {
             throw RemoteError.Unavailable()
         }
         response.use {
             val bytes = try {
-                it.body.bytes()
+                withContext(Dispatchers.IO) { it.body.bytes() }
             } catch (_: IOException) {
                 throw RemoteError.Unavailable()
             }

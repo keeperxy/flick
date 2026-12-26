@@ -210,7 +210,7 @@ struct RemoteClient {
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = 330
         config.httpShouldSetCookies = false
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }()
@@ -270,6 +270,9 @@ struct RemoteClient {
         _ path: [String], method: String = "GET", body: Data? = nil, pairing: Bool = false
     ) async throws -> Data {
         var request = URLRequest(url: address.url(["v1"] + path))
+        if path.first == "subtitles", path.dropFirst(2).first == "embedded" {
+            request.timeoutInterval = 310
+        }
         request.httpMethod = method
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {

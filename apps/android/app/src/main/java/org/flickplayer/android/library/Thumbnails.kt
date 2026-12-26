@@ -27,7 +27,7 @@ object Thumbnails {
 
     fun localKey(uri: String) = "local/$uri"
 
-    fun posterKey(client: RemoteClient, video: RemoteVideo) = "poster/${client.address.label}/${video.id}"
+    fun posterKey(client: RemoteClient, video: RemoteVideo) = "poster/${client.address.label}/${video.id}/${video.poster}"
 
     fun cached(key: String): Bitmap? = cache.get(key)
 

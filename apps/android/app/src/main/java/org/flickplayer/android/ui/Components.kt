@@ -93,7 +93,7 @@ fun VideoRow(
 @Composable
 private fun Thumbnail(key: String, load: suspend () -> Bitmap?) {
     val image by produceState(Thumbnails.cached(key)?.asImageBitmap(), key) {
-        if (value == null) value = load()?.asImageBitmap()
+        value = Thumbnails.cached(key)?.asImageBitmap() ?: load()?.asImageBitmap()
     }
     Box(
         Modifier
