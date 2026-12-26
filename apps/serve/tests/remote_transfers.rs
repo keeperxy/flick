@@ -1299,6 +1299,7 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
             // Eight reads waiting for pieces at once are the limit; the
             // ninth is refused at once with Retry-After, not queued on the
             // blocking pool.
+            let filled = Instant::now();
             let mut waiting = Vec::new();
             for _ in 0..8 {
                 waiting.push(tokio::spawn(
@@ -1352,6 +1353,12 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
             })
             .await
             .context("Abandoned streams kept their places")??;
+            // Before any of them could time out, so leaving released them.
+            ensure!(
+                filled.elapsed() < stream_wait,
+                "Places came back after {:?}",
+                filled.elapsed()
+            );
 
             // A client that goes away while a read waits releases the
             // stream; stopping below would hang otherwise.
@@ -1368,8 +1375,9 @@ async fn unfinished_download_streams_verified_ranges_and_times_out_ahead() -> Re
         .await;
         let stopped = Instant::now();
         headless.stop().await?;
+        // Less than what the abandoned read had left of its wait.
         ensure!(
-            stopped.elapsed() < Duration::from_secs(15),
+            stopped.elapsed() < Duration::from_secs(3),
             "Stopping took {:?}",
             stopped.elapsed()
         );
