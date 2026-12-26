@@ -15,7 +15,8 @@ With formatting out of the way, CI showed three tests that could not pass there.
 - **Checks on Linux** (Tenderli, Rust 1.99.0): `cargo fmt --all -- --check` and `cargo clippy --locked --all-targets -- -D warnings` passed.
 - The first two passed on Linux, the libmpv one with `cargo test --locked -p flick --bin flick keep_open_credits -- --ignored`.
 - **CI at `244e2fd`:** the desktop tests passed on Linux and Windows. On macOS 690 passed and only the FFmpeg test failed.
-- **Not run:** the FFmpeg test on a Mac after it became opt-in, and playback.
+- **On macOS** (Mac2D2) at `a90f217`: `cargo test --locked --features runtime-shaders --all-targets --no-fail-fast` passed 1,004 tests with 73 ignored, and the opt-in FFmpeg test passed. That feature compiles the shaders at run time, so this is not a shipping build.
+- **Not run:** playback.
 
 ### Fork merge of upstream `50c2f0e17856` on 2026-12-20
 
@@ -86,6 +87,15 @@ Not taken:
 - **Sampled pixels:** the toolbar hairline is `#2f2f2f` in dark mode and `#e5e5e5` in light mode. The sidebar's edge is `#393939` and `#dadada`.
 
 Not done: no real clicks, hovers, or keyboard focus, so the focus ring and row hover weren't seen. No playback, and the active-window glass sidebar wasn't seen.
+
+### One script to validate a merge on 2026-12-26
+
+`scripts/validate-merge.sh` replaces separate test and release-build commands for merges.
+
+- **The script on Linux** (Tenderli, 12 build jobs, other work running) on revision `14b0b33`: `cargo test --locked --all-targets --no-fail-fast` passed 1,005 tests with 59 ignored, and `cargo check --locked --release --package flick` passed. The run took 297 s with some dependencies already built. A second run on the same sources stopped after 4 s.
+- With a stand-in for Cargo, the script stopped at a failing test, ran again after a source file was added and with `--force`, did not run again after a documentation change, and left the Git index alone. On unformatted `main` it stopped at formatting, before compiling.
+- **Cost of the release check**, cold on the same host: 915 CPU-seconds and 123 s. Release builds during merges on Akira took 343 to 376 s from 2026-12-01 to 2026-12-10.
+- **On macOS** (Akira): ShellCheck and `/bin/bash -n` passed. The script itself was not run there, so its Metal check is untested.
 
 ### A darker macOS dark mode, like Raycast, on 2026-12-21
 
