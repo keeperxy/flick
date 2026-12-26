@@ -138,6 +138,14 @@ Not done: no real clicks, hovers, or keyboard focus, so the focus ring and row h
 - **Cost of the release check**, cold on the same host: 915 CPU-seconds and 123 s. Release builds during merges on Akira took 343 to 376 s from 2026-12-01 to 2026-12-10.
 - **On macOS** (Akira): ShellCheck and `/bin/bash -n` passed. The script itself was not run there, so its Metal check is untested.
 
+### A shorter heartbeat in the Cast timeout test on 2026-12-26
+
+A Cast session closes when a heartbeat is still unanswered at the next one, which takes 10 seconds at the shipped 5-second interval. `unanswered_heartbeat_closes_the_session` now runs with 500 ms, checks that the shipped interval is 5 seconds, and checks that the session does not close before the second heartbeat.
+
+- **Unit tests** (Linux, 40 threads, Rust 1.100.1): `cargo test --locked -p flick-cast --lib` passed 17 tests in 1.01 s, three times; before, 10.0 s. On two cores it passed five times.
+- `scripts/validate-merge.sh` passed with 1,004 tests, 0 failed, and 60 ignored, and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- **Not run:** a real Cast device, macOS, and Windows.
+
 ### A darker macOS dark mode, like Raycast, on 2026-12-21
 
 The user asked for the macOS style to be darker and more like Raycast.

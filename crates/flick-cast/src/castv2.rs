@@ -222,13 +222,13 @@ impl CastSession {
     /// and verifies the handshake signature against the presented certificate.
     /// The certificate chain and device identity are unauthenticated.
     pub async fn connect(device: &Device) -> Result<Self> {
-        Self::connect_address(device.address)
+        Self::connect_address(device.address, transport::HEARTBEAT_INTERVAL)
             .await
             .with_context(|| format!("connect to Cast device {}", device.name))
     }
 
-    async fn connect_address(address: SocketAddr) -> Result<Self> {
-        let (commands, updates) = transport::start(address).await?;
+    async fn connect_address(address: SocketAddr, heartbeat: Duration) -> Result<Self> {
+        let (commands, updates) = transport::start(address, heartbeat).await?;
         let session = Self {
             commands,
             updates,
