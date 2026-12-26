@@ -6,6 +6,18 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### All tool call savings merged on 2026-12-26
+
+Fork PRs #8 to #11 merged together on top of fork revision `9ac283d`. The sections for each change are below.
+
+A review of PR #8 found that its shorter wait let the test pass when a client that goes away did not release its place, because the read then timed out within the 10 seconds allowed. The test now requires the places back before any read could time out, and a stop within 3 seconds. With permits deliberately held until the timeout, the earlier version passed and this one failed with "Places came back after 5.01 s".
+
+- **Backend and unit tests on Linux:** `scripts/validate-merge.sh` at `510ec5d` passed with 1,004 tests, 0 failed, and 60 ignored, and `cargo check --locked --release --package flick` passed.
+- **Lint and format:** `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --all -- --check` passed.
+- **CI for the pull requests:** the desktop tests passed on Linux and Windows for all four, and on macOS for #8. The macOS jobs of #9 to #11 got no runner; their affected tests passed on a separate Mac.
+- **iPhone simulator** (PR #8): `testFullScreenKeepsPlayingWithGestures` and `testSideTapsSeekAndHoldingPlaysFaster` failed. Both play video on the device and do not use the server. There is no earlier run on the fork to compare with.
+- **Not run:** interactive playback, and a real Cast device.
+
 ### All compute savings merged on 2026-12-26
 
 Fork PRs #1 to #7 merged together on top of fork revision `6d41c99`. The sections dated 2026-12-26 below describe each change.
