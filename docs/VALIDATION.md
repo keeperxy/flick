@@ -43,6 +43,14 @@ Retries in `flick-fetch` wait 1, 2, 4, and 8 seconds. In unit tests they now wai
 - `cargo clippy --locked -p flick-fetch --all-targets -- -D warnings` passed.
 - **Not run:** a real download with a dropped connection.
 
+### Shorter waits in the server's transfer tests on 2026-12-26
+
+A read of an unfinished download waits 30 seconds for its pieces before the server answers 504. The wait is now a field of `ServerConfig`; the app and `flick-serve` still pass 30 seconds. `tests/remote_transfers.rs` checks that value, then runs the same steps with 5 seconds. Its slow seed sends 1 MiB/s instead of 512 KiB/s, and the other slow test lifts its download limit once progress and the pause were seen.
+
+- **Backend tests** (Linux, 40 threads, Rust 1.100.1): `cargo test --locked -p flick-serve --test remote_transfers` passed 7 tests in 11.9 s, three times; before, 38.9 s. On four cores 13.0 s instead of 39.9 s, and on two cores it passed five times.
+- `scripts/validate-merge.sh` passed with 1,004 tests, 0 failed, and 60 ignored, and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- **Not run:** macOS and Windows.
+
 ### High-contrast text fields in the macOS dark style, on 2026-12-22
 
 A CodeRabbit review on PR #62 found a regression in the change below. In macOS dark mode with High contrast on, a text field's new fill was white at 5% over a card. On that fill, placeholders in the muted color had only 6.15:1 contrast, against the 7:1 they were raised to.
