@@ -70,6 +70,14 @@ The vendored GPUI now lists `image`'s default features without `avif`, which onl
 - `cargo tree --locked --workspace -e features -i image` still lists every other default format.
 - **Not run:** a macOS or Windows build, and the app itself.
 
+### A faster limit in the verified-stream test on 2026-12-26
+
+`streams_read_verified_bytes_while_downloading` limited its download to 512 KiB/s and took 14.9 s. It now uses 2 MiB/s. At both limits 2,097,152 of 12,587,011 bytes were verified when the start had been read and 6,295,555 when the end had been read, so the test shows the same thing: the end arrives before the middle.
+
+- **Backend tests** (Linux, 40 threads, Rust 1.100.1): `cargo test --locked -p flick-torrent --test transfers` passed 9 tests in 5.5 s, three times; before, 14.5 s. On four cores 9.0 s instead of 18.0 s.
+- `scripts/validate-merge.sh` passed with 1,004 tests, 0 failed, and 60 ignored, and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- **Not run:** macOS and Windows.
+
 ### Raycast's type, shapes, and details in the macOS style, on 2026-12-21
 
 The user then asked for the rest of Raycast's stylistic choices that would improve the macOS style. The source was the same Raycast 2.18.1 bundle, mounted read-only and never run. These parts of it were read:
