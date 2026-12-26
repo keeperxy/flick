@@ -6,6 +6,17 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Formatting the fork's desktop sources on 2026-12-26
+
+All seven Native builds runs on the fork from 2026-11-29 to 2026-12-21 failed. Every desktop (Rust) job that got a runner stopped at `cargo fmt --all -- --check`, so none reached lint or tests. `cargo fmt --all` changed eight files.
+
+With formatting out of the way, CI showed three tests that could not pass there. `keep_open_credits_seek_to_duration_confirms_via_eof_reached` loads libmpv, which the runners do not have, so it is now opt-in like the other libmpv tests. `old_settings_derive_library_folders_once` used paths that are not absolute on Windows, so it now adds a drive there. `fragments_avfoundation_drops_are_caught` (macOS) runs FFmpeg, which the macOS runner does not have, so it is now opt-in too.
+
+- **Checks on Linux** (Tenderli, Rust 1.99.0): `cargo fmt --all -- --check` and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- The first two passed on Linux, the libmpv one with `cargo test --locked -p flick --bin flick keep_open_credits -- --ignored`.
+- **CI at `244e2fd`:** the desktop tests passed on Linux and Windows. On macOS 690 passed and only the FFmpeg test failed.
+- **Not run:** the FFmpeg test on a Mac after it became opt-in, and playback.
+
 ### Fork merge of upstream `50c2f0e17856` on 2026-12-20
 
 Merged the upstream Settings categories, search, dropdowns, and focus handling into fork revision `3f3b8d88ee3a`. General contains the fork's library folder management. Playback contains the fork's configurable autoplay countdown as a dropdown. Settings search finds the library controls and shows the countdown result when autoplay is enabled. The BufferButler bridge and Play Folder queue behavior carry forward from the fork.

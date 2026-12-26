@@ -3928,11 +3928,9 @@ impl Flick {
                     self.pending_bb_skip = None;
                     let applied_resume = if self.pending_resume > 0. {
                         let target = self.pending_resume;
-                        if let Err(error) = player.command(&[
-                            "seek",
-                            &target.to_string(),
-                            "absolute+exact",
-                        ]) {
+                        if let Err(error) =
+                            player.command(&["seek", &target.to_string(), "absolute+exact"])
+                        {
                             tracing::warn!(%error, "Could not restore playback position");
                         }
                         self.pending_resume = 0.;
@@ -3948,9 +3946,7 @@ impl Flick {
                         if applied_resume > 0. {
                             loaded_snap.position = applied_resume;
                         }
-                        with_bb_state(&loaded_snap, |s| {
-                            self.bufferbutler.on_file_loaded(&path, s)
-                        });
+                        with_bb_state(&loaded_snap, |s| self.bufferbutler.on_file_loaded(&path, s));
                     }
                     loaded_now = true;
                 }
@@ -4028,7 +4024,10 @@ impl Flick {
         });
         if let Some(target) = bb_actions.seek_to
             && !self.cast_holds_player()
-            && self.queue.playing().is_none_or(|item| item.entry.start.is_none())
+            && self
+                .queue
+                .playing()
+                .is_none_or(|item| item.entry.start.is_none())
         {
             if let Err(error) = player.command(&["seek", &target.to_string(), "absolute+exact"]) {
                 tracing::warn!(%error, "Could not apply BufferButler start position");
@@ -4439,7 +4438,8 @@ impl Flick {
                 let _ = self.drain_pending_bb_skip(&mut false);
                 let bb_snap = self.confirmed_bb_snapshot();
                 with_bb_state(&bb_snap, |s| {
-                    self.bufferbutler.on_return_to_library(s, self.pip.is_some())
+                    self.bufferbutler
+                        .on_return_to_library(s, self.pip.is_some())
                 });
                 self.leave_cast(true);
                 // Picture in picture keeps playing while the library is used.
