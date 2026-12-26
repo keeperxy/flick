@@ -353,7 +353,7 @@ private fun RemoteLibraryScreen(
 private fun VideoList(viewModel: FlickViewModel, server: PairedServer, library: RemoteLibrary, client: RemoteClient) {
     val films = library.videos.filter { it.episode == null }
     val shows = library.videos.filter { it.episode != null }
-        .groupByTo(sortedMapOf(String.CASE_INSENSITIVE_ORDER)) { it.episode!!.show }
+        .groupByTo(sortedMapOf<String, MutableList<RemoteVideo>>(String.CASE_INSENSITIVE_ORDER)) { it.episode!!.show }
     val filmsHeader = stringResource(R.string.section_videos)
     LazyColumn(Modifier.fillMaxSize()) {
         if (films.isNotEmpty()) {
