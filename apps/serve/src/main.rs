@@ -241,6 +241,7 @@ async fn main() -> Result<()> {
         transfers: downloads
             .as_ref()
             .map(|downloads| downloads.backend.clone()),
+        stream_wait: flick_remote::server::STREAM_WAIT,
         // Closed until the owner opens a code, here or with `pair-code`.
         pairing: Some(PairingCodes::new()),
         advertise_hardware: !args.no_wake_info,

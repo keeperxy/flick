@@ -51,6 +51,7 @@ impl Fixture {
             ffmpeg: Some(self.state.join("no-ffmpeg")),
             max_transcodes: 1,
             transfers: None,
+            stream_wait: server::STREAM_WAIT,
             pairing,
             advertise_hardware: true,
             web: None,

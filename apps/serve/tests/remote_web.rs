@@ -58,6 +58,7 @@ impl Web {
             ffmpeg: Some(state.join("no-ffmpeg")),
             max_transcodes: 1,
             transfers: None,
+            stream_wait: flick_remote::server::STREAM_WAIT,
             pairing: None,
             advertise_hardware: false,
             web: Some(WebAccess::with_origins([])?),
