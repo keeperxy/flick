@@ -66,6 +66,7 @@ impl Fetches {
 }
 
 struct Job {
+    restart_requested: bool,
     /// The service's ID for the current attempt. A retry gets a new one, so
     /// a late event from the failed attempt can't touch it.
     id: u64,
@@ -295,6 +296,13 @@ impl Flick {
             })
         {
             let key = job.key;
+            if job.state == JobState::Cancelling {
+                self.show_status(tr("Cancelling…"));
+                if let Some(job) = self.fetches.jobs.iter_mut().find(|job| job.key == key) {
+                    job.restart_requested = true;
+                }
+                return;
+            }
             if matches!(job.state, JobState::Failed(_)) {
                 match job.needs() {
                     Some(tool) => self.install_tool(tool, cx),
@@ -309,6 +317,7 @@ impl Flick {
             0,
             Job {
                 id,
+                restart_requested: false,
                 key: id,
                 title,
                 source,
@@ -347,13 +356,14 @@ impl Flick {
         let Some(job) = self.fetches.jobs.iter().find(|job| job.key == key) else {
             return;
         };
-        if !matches!(job.state, JobState::Failed(_)) {
+        if !matches!(job.state, JobState::Failed(_)) && !job.restart_requested {
             return;
         }
         let (source, folder) = (job.source.clone(), job.folder.clone());
         let (id, state) = self.send_fetch(&source, &folder);
         let epoch = self.library_removal_epoch;
         if let Some(job) = self.fetches.jobs.iter_mut().find(|job| job.key == key) {
+            job.restart_requested = false;
             job.id = id;
             job.state = state;
             job.progress = FetchProgress::default();
@@ -454,6 +464,10 @@ impl Flick {
                 job.state = JobState::Failed(error);
                 job.retrying = false;
             }
+            FetchUpdate::Cancelled if job.restart_requested => {
+                let key = job.key;
+                self.retry_fetch(key, cx);
+            }
             FetchUpdate::Cancelled => self.fetches.jobs.retain(|job| job.id != id),
         }
     }
@@ -536,10 +550,9 @@ impl Flick {
                 .to_owned();
                 let bar = match total.filter(|total| *total > 0) {
                     Some(total) => {
-                        detail.push_str(&format!(
-                            " · {} of {}",
-                            format_bytes(done),
-                            format_bytes(total)
+                        detail.push_str(&trf(
+                            " · {0} of {1}",
+                            &[&format_bytes(done), &format_bytes(total)],
                         ));
                         Bar::Fraction((done as f32 / total as f32).min(1.))
                     }
@@ -885,9 +898,17 @@ impl Flick {
                         .child(file.size.map(format_bytes).unwrap_or_default()),
                 )
                 .a11y_click(
-                    A11y::new(id.clone(), A11yRole::Toggle, &file.name)
-                        .checked(self.fetches.chosen.contains(&index))
-                        .focus(self.control_handle(&id, cx)),
+                    A11y::new(
+                        id.clone(),
+                        A11yRole::Toggle,
+                        format!(
+                            "{} {}",
+                            file.name,
+                            file.size.map(format_bytes).unwrap_or_default()
+                        ),
+                    )
+                    .checked(self.fetches.chosen.contains(&index))
+                    .focus(self.control_handle(&id, cx)),
                     cx.listener(move |this, _, _, cx| {
                         if !this.fetches.chosen.remove(&index) {
                             this.fetches.chosen.insert(index);
@@ -1083,10 +1104,9 @@ fn progress_detail(p: &FetchProgress, page: bool) -> String {
         FetchStage::Verifying => parts.push(tr("Verifying…").into()),
         FetchStage::Downloading => {
             parts.push(match p.total_bytes {
-                Some(total) => format!(
-                    "{} of {}",
-                    format_bytes(p.downloaded_bytes),
-                    format_bytes(total)
+                Some(total) => trf(
+                    "{0} of {1}",
+                    &[&format_bytes(p.downloaded_bytes), &format_bytes(total)],
                 ),
                 None => format_bytes(p.downloaded_bytes),
             });
@@ -1122,10 +1142,9 @@ fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f3
                 .filter(|total| *total > 0)
                 .map(|total| (fetch.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32);
             let mut parts = vec![match fetch.total_bytes {
-                Some(total) => format!(
-                    "{} of {}",
-                    format_bytes(fetch.downloaded_bytes),
-                    format_bytes(total)
+                Some(total) => trf(
+                    "{0} of {1}",
+                    &[&format_bytes(fetch.downloaded_bytes), &format_bytes(total)],
                 ),
                 None => format_bytes(fetch.downloaded_bytes),
             }];
@@ -1157,6 +1176,7 @@ mod tests {
     #[test]
     fn rows_waiting_for_a_program_follow_its_install() {
         let job = |error: String| Job {
+            restart_requested: false,
             id: 1,
             key: 1,
             title: "clip".into(),

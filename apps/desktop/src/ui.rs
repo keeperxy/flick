@@ -636,6 +636,7 @@ pub struct Flick {
     convert: Option<convert_ui::ConvertJob>,
     /// The playing file, streamed to the network.
     stream_out: Option<crate::stream_out::StreamOut>,
+    stream_request: u64,
     convert_profile: convert_ui::Profile,
     sleep: Option<player_extras::Sleep>,
     sleep_action: player_extras::SleepAction,
@@ -1122,6 +1123,7 @@ impl Flick {
             scripts_loaded: Default::default(),
             convert: None,
             stream_out: None,
+            stream_request: 0,
             convert_profile: Default::default(),
             sleep: None,
             sleep_action: Default::default(),
@@ -1299,6 +1301,7 @@ impl Flick {
         self.web_remote = None;
         match crate::web_remote::WebRemote::start(&settings, "Flick") {
             Ok(remote) => {
+                self.web_remote_poster = None;
                 self.web_remote = Some(remote);
                 self.web_remote_error = None;
                 self.web_remote_library_dirty = true;
@@ -1647,7 +1650,17 @@ impl Flick {
             .take(10)
             .map(|file| file.title.clone())
             .collect();
-        crate::menus::set_recent(cx, &titles);
+        crate::menus::set_recent(
+            cx,
+            &titles,
+            self.store
+                .data
+                .recent
+                .iter()
+                .take(10)
+                .map(|file| file.path.clone())
+                .collect(),
+        );
     }
 
     fn persist(&mut self) {
@@ -2497,10 +2510,15 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stream_request = self.stream_request.wrapping_add(1);
         if !matches!(source, Source::Stream { .. }) {
             self.srt_relay = None;
         }
         self.refresh_recent_menu(cx);
+        self.subtitle_search = SubtitleSearch {
+            generation: self.subtitle_search.generation.wrapping_add(1),
+            ..Default::default()
+        };
         // Another file plays at the speed from before any hold.
         self.interrupt_speed_hold(cx);
         self.seek_run.reset();
@@ -2658,6 +2676,7 @@ impl Flick {
         self.sub_sync = (None, None);
         self.stop_recording();
         // The stream was of the last file.
+        self.stream_request = self.stream_request.wrapping_add(1);
         self.stream_out = None;
         // A visualization drawn for the last file would hide the next
         // file's own picture.
@@ -2812,13 +2831,7 @@ impl Flick {
             return;
         }
         if let Some(index) = crate::menus::recent_index(command) {
-            if let Some(path) = self
-                .store
-                .data
-                .recent
-                .get(index)
-                .map(|file| file.path.clone())
-            {
+            if let Some(path) = crate::menus::recent_path(cx, index) {
                 self.persist();
                 self.open(path, player_ui::Origin::Keyboard, window, cx);
             }
@@ -3029,6 +3042,7 @@ impl Flick {
             .filter(|(width, height)| *width > 0 && *height > 0);
         let area = self.video_bounds.get().size;
         let target = crate::video_adjust::Target {
+            pixel_aspect: self.snapshot.pixel_aspect,
             gpu,
             file_rotation: self.file_rotation,
             size,
@@ -3827,6 +3841,20 @@ impl Flick {
         if let Some(url) = streams.into_iter().last() {
             self.open_stream(url, player_ui::Origin::Pointer, window, cx);
         }
+        let launch = LAUNCH_REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front();
+        if let Some(paths) = launch
+            && let Some(first) = paths.first()
+        {
+            if paths.len() > 1 {
+                self.queue.replace_media(&paths, false);
+                self.open_queue_item(0, player_ui::Origin::Pointer, window, cx);
+            } else {
+                self.open(first.clone(), player_ui::Origin::Pointer, window, cx);
+            }
+        }
         let requested =
             std::mem::take(&mut *OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()));
         let mut requested = requested.into_iter();
@@ -4061,6 +4089,9 @@ impl Flick {
         if self.pip.is_some() && pip_target.is_none() {
             // The window was closed some other way.
             self.pip = None;
+            if self.view != View::Player {
+                let _ = player.set_property("pause", "yes");
+            }
             if let Some(native) = &self.native_video {
                 native.attach(window);
             }
@@ -4695,7 +4726,7 @@ impl Flick {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Play Folder".into()),
+            prompt: Some(tr("Play Folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let folder = match receiver.await {
@@ -4703,7 +4734,7 @@ impl Flick {
                 Ok(Ok(None)) => None,
                 _ => {
                     let _ = this.update(cx, |this, cx| {
-                        this.error = Some("The folder picker could not open.".into());
+                        this.error = Some(tr("The folder picker could not open.").into());
                         cx.notify();
                     });
                     None
@@ -4733,7 +4764,10 @@ impl Flick {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(videos) => this.play_folder(videos, window, cx),
                 Err(error) => {
-                    this.error = Some(format!("Could not read this folder: {error:#}"));
+                    this.error = Some(trf(
+                        "Could not read this folder: {0}",
+                        &[&format!("{error:#}")],
+                    ));
                     cx.notify();
                 }
             });
@@ -4750,7 +4784,7 @@ impl Flick {
             .map(|path| known_form(&self.store.data, path))
             .collect();
         let Some(first) = videos.first().cloned() else {
-            self.error = Some("This folder and its subfolders have no videos.".into());
+            self.error = Some(tr("This folder and its subfolders have no videos.").into());
             cx.notify();
             return;
         };
@@ -4814,6 +4848,7 @@ impl Flick {
             cx.notify();
             return;
         }
+        self.subtitle_search.downloading = None;
         self.subtitle_search.generation += 1;
         self.subtitle_search.searching = true;
         self.subtitle_search.results = None;
@@ -4875,6 +4910,7 @@ impl Flick {
         };
         self.subtitle_search.downloading = Some(result.file_id);
         let command = ServiceCommand::SubtitleDownload {
+            generation: self.subtitle_search.generation,
             key: self.store.data.subtitle_key(),
             result,
             folder,
@@ -5973,6 +6009,8 @@ fn visible_poster_candidates(
 
 /// Files the operating system asked Flick to open, such as from Finder's
 /// Open With, waiting for the window.
+static LAUNCH_REQUESTS: std::sync::Mutex<std::collections::VecDeque<Vec<PathBuf>>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 static OPEN_REQUESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 static STREAM_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -5980,10 +6018,10 @@ static STREAM_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Ve
 /// Queues paths, links, and stream addresses from another launch of Flick
 /// (see `cli`), as files opened from Finder are.
 pub fn queue_open_paths(paths: Vec<PathBuf>) {
-    OPEN_REQUESTS
+    LAUNCH_REQUESTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .extend(paths);
+        .push_back(paths);
 }
 
 /// Queues `file://` URLs (and magnet links) from the platform, and web
@@ -6096,7 +6134,7 @@ fn hint_box(t: &Theme, text: SharedString) -> Div {
         .font_family(t.font.clone())
         .text_size(t.font(12.))
         .whitespace_nowrap()
-        .child(t.case(text));
+        .child(text);
     match t.style {
         // Geist's Tooltip and PostHog's are inverted: gray-1000 or dark gray
         // with light text.

@@ -115,7 +115,7 @@ impl Nav {
 /// What a step started with, for Skip to put back.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Snapshot {
-    servers: Vec<String>,
+    servers: Vec<crate::store::remote::RemoteServer>,
     serve: bool,
     keep_awake: bool,
     default_destination: String,
@@ -125,12 +125,7 @@ struct Snapshot {
 impl Snapshot {
     fn of(settings: &crate::store::Settings) -> Self {
         Self {
-            servers: settings
-                .remote
-                .servers
-                .iter()
-                .map(|server| server.id.clone())
-                .collect(),
+            servers: settings.remote.servers.clone(),
             serve: settings.remote.serve,
             keep_awake: settings.remote.keep_awake,
             default_destination: settings.remote.default_destination.clone(),
@@ -222,7 +217,9 @@ impl Flick {
 
     fn go(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.onboarding.nav = nav;
+        let servers = std::mem::take(&mut self.onboarding.snapshot.servers);
         self.onboarding.snapshot = Snapshot::of(&self.store.data);
+        self.onboarding.snapshot.servers = servers;
         cx.notify();
     }
 
@@ -278,7 +275,25 @@ impl Flick {
     /// not paired before the step began.
     fn forget_tested_server(&mut self) {
         if let Some(id) = self.onboarding.tested.take() {
-            if self.onboarding.snapshot.servers.contains(&id) {
+            if let Some(original) = self
+                .onboarding
+                .snapshot
+                .servers
+                .iter()
+                .find(|server| server.id == id)
+            {
+                if let Some(saved) = self
+                    .store
+                    .data
+                    .remote
+                    .servers
+                    .iter_mut()
+                    .find(|server| server.id == id)
+                {
+                    *saved = original.clone();
+                    self.remote.refresh_server(&self.store.data, &id);
+                    self.persist();
+                }
                 self.onboarding.tested = Some(id);
             } else {
                 self.remote.remove_server(&mut self.store.data, &id);
@@ -752,11 +767,9 @@ impl Flick {
                             16.,
                             if online { t.accent } else { t.muted },
                         ))
-                        .child(format!(
-                            "{} at {} · {}",
-                            server.name,
-                            server.address,
-                            server.summary()
+                        .child(trf(
+                            "{0} at {1} · {2}",
+                            &[&server.name, &server.address, &server.summary()],
                         )),
                 );
             }
@@ -1080,7 +1093,7 @@ pub fn summary(
         Some(server) => format!("{} · {}", server.name, server.summary()),
         None => match settings.library.len() {
             0 => this_computer().to_owned(),
-            1 => format!("{} · 1 video", this_computer()),
+            1 => trf("{0} · 1 video", &[&this_computer()]),
             count => trf("{0} · {1} videos", &[&this_computer(), &count]),
         },
     };
@@ -1343,7 +1356,7 @@ mod tests {
         assert_eq!(
             Snapshot::of(&settings),
             Snapshot {
-                servers: vec!["a".into()],
+                servers: settings.remote.servers.clone(),
                 serve: true,
                 keep_awake: false,
                 default_destination: "a".into(),

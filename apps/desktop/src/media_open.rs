@@ -124,11 +124,11 @@ pub fn is_archive(path: &Path) -> bool {
 
 /// The videos and songs inside an archive, in natural order, as libmpv's
 /// `archive://` addresses. Listed with the system's libarchive tool
-/// (`bsdtar` on macOS, `tar` elsewhere), as libmpv reads them with
+/// (`bsdtar` on macOS and Linux, `tar` on Windows), as libmpv reads them with
 /// libarchive too.
 pub fn archive_entries(archive: &Path) -> anyhow::Result<Vec<String>> {
     use anyhow::Context as _;
-    let tool = if cfg!(target_os = "macos") {
+    let tool = if cfg!(any(target_os = "macos", target_os = "linux")) {
         "bsdtar"
     } else {
         "tar"
@@ -137,6 +137,16 @@ pub fn archive_entries(archive: &Path) -> anyhow::Result<Vec<String>> {
         .arg("-tf")
         .arg(archive)
         .output()
+        .or_else(|error| {
+            if cfg!(target_os = "linux") && error.kind() == std::io::ErrorKind::NotFound {
+                std::process::Command::new("tar")
+                    .arg("-tf")
+                    .arg(archive)
+                    .output()
+            } else {
+                Err(error)
+            }
+        })
         .with_context(|| trf("Run {0} to list the archive", &[&tool]))?;
     anyhow::ensure!(
         output.status.success(),
@@ -199,7 +209,15 @@ impl Flick {
             prompt: Some(tr("Open Disc").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
+            let picked = receiver.await;
+            if matches!(picked, Err(_) | Ok(Err(_))) {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(tr("The file picker could not open.").into());
+                    cx.notify();
+                });
+                return;
+            }
+            if let Ok(Ok(Some(paths))) = picked
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, window, cx| this.open_disc(path, window, cx));
@@ -270,29 +288,43 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_generation = self.open_generation.wrapping_add(1);
+        let generation = self.open_generation;
         cx.spawn_in(window, async move |this, cx| {
             let entries = cx
                 .background_executor()
                 .spawn(async move { archive_entries(&archive) })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| match entries {
-                Ok(entries) if !entries.is_empty() => {
-                    let first = entries[0].clone();
-                    let title = crate::streams::title(&first);
-                    if this.open_titled_stream(first, title, player_ui::Origin::Pointer, window, cx)
-                    {
-                        for entry in &entries[1..] {
-                            this.queue.add(Path::new(entry));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.open_generation != generation || this.quitting {
+                    return;
+                }
+                match entries {
+                    Ok(entries) if !entries.is_empty() => {
+                        let first = entries[0].clone();
+                        let title = crate::streams::title(&first);
+                        if this.open_titled_stream(
+                            first,
+                            title,
+                            player_ui::Origin::Pointer,
+                            window,
+                            cx,
+                        ) {
+                            this.queue.replace_media(
+                                &entries.into_iter().map(PathBuf::from).collect::<Vec<_>>(),
+                                true,
+                            );
                         }
                     }
-                }
-                Ok(_) => {
-                    this.error = Some(tr("There are no videos or songs in this archive.").into());
-                    cx.notify();
-                }
-                Err(error) => {
-                    this.error = Some(format!("{error:#}"));
-                    cx.notify();
+                    Ok(_) => {
+                        this.error =
+                            Some(tr("There are no videos or songs in this archive.").into());
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("{error:#}"));
+                        cx.notify();
+                    }
                 }
             });
         })

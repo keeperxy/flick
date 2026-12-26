@@ -29,6 +29,12 @@ pub struct Overlays {
     logo_count: u64,
 }
 
+impl Drop for Overlays {
+    fn drop(&mut self) {
+        self.replace_logo_file(None);
+    }
+}
+
 impl Overlays {
     fn replace_logo_file(&mut self, next: Option<PathBuf>) {
         if let Some(old) = std::mem::replace(&mut self.logo_file, next) {
@@ -42,39 +48,17 @@ const OPACITIES: [(u32, &str); 4] = [(30, "30%"), (50, "50%"), (80, "80%"), (100
 
 /// The marquee with its placeholders filled in.
 pub fn marquee_text(template: &str, title: &str, position: f64, duration: f64) -> String {
-    let clock = {
-        let seconds = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or_default();
-        // Local time is not in std; libc gives the offset.
-        let offset = local_offset(seconds as i64);
-        let local = (seconds as i64 + offset).rem_euclid(86_400);
-        format!("{:02}:{:02}", local / 3600, (local % 3600) / 60)
-    };
+    let clock = chrono::Local::now().format("%H:%M").to_string();
     template
-        .replace("$t", title)
         .replace("$T", &format_time(position))
         .replace("$D", &format_time(duration))
         .replace("$H", &clock)
+        .replace("$t", title)
 }
 
-#[cfg(unix)]
-fn local_offset(seconds: i64) -> i64 {
-    // SAFETY: localtime_r fills the struct it is given.
-    unsafe {
-        let time = seconds as libc::time_t;
-        let mut parts: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&time, &mut parts).is_null() {
-            return 0;
-        }
-        parts.tm_gmtoff
-    }
-}
-
-#[cfg(not(unix))]
-fn local_offset(_seconds: i64) -> i64 {
-    0
+#[test]
+fn title_placeholders_are_literal() {
+    assert_eq!(marquee_text("$t", "$T $H $D", 1., 2.), "$T $H $D");
 }
 
 /// ASS for the marquee in a 720-high space `width` wide, in `corner`,
@@ -358,7 +342,15 @@ impl Flick {
             prompt: Some(tr("Choose a logo image").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
+            let picked = receiver.await;
+            if matches!(picked, Err(_) | Ok(Err(_))) {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(tr("The file picker could not open.").into());
+                    cx.notify();
+                });
+                return;
+            }
+            if let Ok(Ok(Some(paths))) = picked
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |this, cx| {

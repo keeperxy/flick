@@ -113,11 +113,11 @@ pub fn audio_track_label(track: &AudioTrack) -> String {
     push(track.language.as_deref());
     let channels = match track.channels {
         0 => None,
-        1 => Some("Mono".to_owned()),
-        2 => Some("Stereo".to_owned()),
+        1 => Some(crate::i18n::tr("Mono").to_owned()),
+        2 => Some(crate::i18n::tr("Stereo").to_owned()),
         6 => Some("5.1".to_owned()),
         8 => Some("7.1".to_owned()),
-        n => Some(format!("{n} channels")),
+        n => Some(trf("{0} channels", &[&n])),
     };
     push(channels.as_deref());
     if parts.is_empty() {

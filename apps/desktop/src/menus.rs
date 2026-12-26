@@ -110,6 +110,7 @@ impl Global for Target {}
 #[derive(Default)]
 struct MenuLists {
     recent: Vec<String>,
+    recent_paths: Vec<std::path::PathBuf>,
     dvd: Option<(i32, i32)>,
     bluray: Option<(u32, u32)>,
 }
@@ -157,13 +158,21 @@ pub fn init(cx: &mut App) {
 }
 
 /// Lists `titles`, the most recent videos first, under File › Open Recent.
-pub fn set_recent(cx: &mut App, titles: &[String]) {
+pub fn set_recent(cx: &mut App, titles: &[String], paths: Vec<std::path::PathBuf>) {
     if cfg!(target_os = "macos") {
         cx.update_global::<MenuLists, _>(|lists, cx| {
             lists.recent = titles.to_vec();
+            lists.recent_paths = paths;
             cx.set_menus(menus(lists));
         });
     }
+}
+
+pub fn recent_path(cx: &App, index: usize) -> Option<std::path::PathBuf> {
+    cx.try_global::<MenuLists>()?
+        .recent_paths
+        .get(index)
+        .cloned()
 }
 
 /// Available title and chapter choices in the Playback menu.
@@ -353,7 +362,7 @@ fn menus(lists: &MenuLists) -> Vec<Menu> {
             items: vec![
                 MenuItem::action(tr("Open File…"), OpenVideo),
                 MenuItem::action(tr("Open URL…"), OpenUrl),
-                MenuItem::action("Play Folder…", PlayFolder),
+                MenuItem::action(tr("Play Folder…"), PlayFolder),
                 MenuItem::action(tr("Open Disc…"), OpenDisc),
                 MenuItem::action(tr("Open Capture Device…"), OpenCapture),
                 MenuItem::submenu(Menu {
@@ -376,8 +385,8 @@ fn menus(lists: &MenuLists) -> Vec<Menu> {
                 MenuItem::action(tr("Seek Forward"), SeekForward),
                 MenuItem::action(tr("Go to Time…"), GoToTime),
                 MenuItem::separator(),
-                MenuItem::action("Slower", Slower),
-                MenuItem::action("Faster", Faster),
+                MenuItem::action(tr("Slower"), Slower),
+                MenuItem::action(tr("Faster"), Faster),
                 MenuItem::action(tr("Normal Speed"), NormalSpeed),
                 MenuItem::separator(),
                 MenuItem::action(tr("Previous Chapter"), PreviousChapter),
@@ -394,7 +403,7 @@ fn menus(lists: &MenuLists) -> Vec<Menu> {
                 MenuItem::action(tr("Repeat This Video"), Repeat),
                 MenuItem::action(tr("A–B Loop"), AbLoop),
                 MenuItem::separator(),
-                MenuItem::action("Record", Record),
+                MenuItem::action(tr("Record"), Record),
                 MenuItem::action(tr("Add Bookmark"), AddBookmark),
                 MenuItem::action(tr("Bookmarks…"), Bookmarks),
                 MenuItem::action(tr("Sleep Timer…"), SleepTimer),
@@ -426,7 +435,7 @@ fn menus(lists: &MenuLists) -> Vec<Menu> {
         Menu {
             name: tr("Audio").into(),
             items: vec![
-                MenuItem::action("Mute", Mute),
+                MenuItem::action(tr("Mute"), Mute),
                 MenuItem::action(tr("Volume Up"), VolumeUp),
                 MenuItem::action(tr("Volume Down"), VolumeDown),
                 MenuItem::separator(),
@@ -453,7 +462,7 @@ fn menus(lists: &MenuLists) -> Vec<Menu> {
             name: tr("Help").into(),
             items: vec![
                 MenuItem::action(tr("Keyboard Shortcuts"), KeyboardShortcuts),
-                MenuItem::action("Messages", Messages),
+                MenuItem::action(tr("Messages"), Messages),
             ],
         },
     ]

@@ -1174,7 +1174,7 @@ impl Flick {
                     this.look_drag = None;
                     return;
                 }
-                // A tenth of a degree a point at 100°, finer when zoomed in.
+                // Carry fractional movement into the next event.
                 let scale = this
                     .video_adjust
                     .view360
@@ -1182,7 +1182,10 @@ impl Flick {
                 let dx = (f32::from(last.x - event.position.x) * scale).round() as i32;
                 let dy = (f32::from(event.position.y - last.y) * scale).round() as i32;
                 if dx != 0 || dy != 0 {
-                    this.look_drag = Some(event.position);
+                    this.look_drag = Some(gpui::point(
+                        last.x - px(dx as f32 / scale),
+                        last.y + px(dy as f32 / scale),
+                    ));
                     this.adjust_video(|v| v.look(dx, dy), cx);
                 }
             }))
@@ -2013,7 +2016,8 @@ impl Flick {
             .chapters
             .iter()
             .rev()
-            .find(|chapter| chapter.time <= time && !chapter.title.is_empty())
+            .find(|chapter| chapter.time <= time)
+            .filter(|chapter| !chapter.title.is_empty())
             .map(|chapter| chapter.title.clone());
         // Only the frame decoded for this spot; another spot's is never
         // shown with this time.
@@ -2755,6 +2759,7 @@ impl Flick {
             return None;
         }
         let segment = self.bufferbutler.active_skip()?;
+        let id: ElementId = ("bufferbutler-skip", segment.generation).into();
         let generation = segment.generation;
         let kind = segment.kind;
         let bottom = if controls_visible {
@@ -2764,32 +2769,39 @@ impl Flick {
         };
         Some(
             div().absolute().right(px(24.)).bottom(px(bottom)).child(
-                div()
-                    .id(("bufferbutler-skip", generation))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(8.))
-                    .bg(rgba(0x191b1fe6))
-                    .border_1()
-                    .border_color(rgba(0xffffff59))
-                    .text_color(rgb(ON_VIDEO))
-                    .font_weight(FontWeight::MEDIUM)
-                    .shadow_lg()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(0x373a41f5)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.control_pressed = true),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.skip_bufferbutler(generation, kind, cx);
-                    }))
-                    .child(icon("seek-forward", 16., rgb(ON_VIDEO)))
-                    .child(kind.button_label()),
+                self.focusable(
+                    div()
+                        .id(id.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .rounded(px(8.))
+                        .bg(rgba(0x191b1fe6))
+                        .border_1()
+                        .border_color(rgba(0xffffff59))
+                        .text_color(rgb(ON_VIDEO))
+                        .font_weight(FontWeight::MEDIUM)
+                        .shadow_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0x373a41f5)))
+                        .a11y_click(
+                            A11y::button(id.clone(), kind.button_label())
+                                .focus(self.control_handle(&id, cx)),
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.skip_bufferbutler(generation, kind, cx);
+                            }),
+                        )
+                        .child(icon("seek-forward", 16., rgb(ON_VIDEO)))
+                        .child(kind.button_label()),
+                    &id,
+                    None,
+                    8.,
+                    (0., 0.),
+                    cx,
+                ),
             ),
         )
     }
@@ -2863,7 +2875,7 @@ impl Flick {
                     if result.hearing_impaired {
                         detail.push("SDH".into());
                     }
-                    detail.push(format!("{} downloads", result.downloads));
+                    detail.push(trf("{0} downloads", &[&result.downloads]));
                     let row = v_flex()
                         .id(id.clone())
                         .relative()
@@ -3139,8 +3151,8 @@ impl Flick {
                     {
                         let id = track.id.to_string();
                         let property = if kind == "audio" { "aid" } else { "sid" };
-                        let selected =
-                            track.selected && Some(track.id) != self.snapshot.secondary_sid;
+                        let selected = track.selected
+                            && (kind != "sub" || Some(track.id) != self.snapshot.secondary_sid);
                         panel = panel.child(
                             option(
                                 format!("{property}-{id}").into(),
@@ -4014,61 +4026,64 @@ impl Flick {
                     }
                     walls
                 });
-                panel =
-                    panel
-                        .child(heading(tr("Aspect ratio")))
-                        .child(aspects)
-                        .child(heading(tr("Crop")))
-                        .child(crops)
-                        .child(heading(tr("Orientation")))
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .px_2()
-                                .py_1()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .child(trf("Rotation {0}°", &[&adjust.rotation])),
-                                )
-                                .child(self.button(
-                                    "video-rotate",
-                                    None,
-                                    tr("Rotate 90°"),
-                                    false,
-                                    cx,
-                                    |this, _, cx| this.adjust_video(|v| v.rotate(), cx),
-                                )),
-                        )
-                        .child(
-                            option(
-                                "video-flip".into(),
-                                tr("Flip upside down").into(),
-                                adjust.flip,
+                panel = panel
+                    .child(heading(tr("Aspect ratio")))
+                    .child(aspects)
+                    .child(heading(tr("Crop")))
+                    .child(crops)
+                    .child(heading(tr("Orientation")))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(trf("Rotation {0}°", &[&adjust.rotation])),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .child(self.button(
+                                "video-rotate",
+                                None,
+                                tr("Rotate 90°"),
+                                false,
+                                cx,
+                                |this, _, cx| this.adjust_video(|v| v.rotate(), cx),
+                            )),
+                    )
+                    .child(
+                        option(
+                            "video-flip".into(),
+                            tr("Flip upside down").into(),
+                            adjust.flip,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.adjust_video(|v| v.flip = !v.flip, cx)
-                            })),
+                            }),
+                        ),
+                    )
+                    .child(
+                        option("video-mirror".into(), tr("Mirror").into(), adjust.mirror).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.adjust_video(|v| v.mirror = !v.mirror, cx)
+                            }),
+                        ),
+                    )
+                    .child(heading(tr("Zoom")))
+                    .child(zooms)
+                    .child(
+                        option(
+                            "video-360".into(),
+                            tr("360° view (drag to look around)").into(),
+                            adjust.view360.is_some(),
                         )
-                        .child(
-                            option("video-mirror".into(), tr("Mirror").into(), adjust.mirror)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.adjust_video(|v| v.mirror = !v.mirror, cx)
-                                })),
-                        )
-                        .child(heading(tr("Zoom")))
-                        .child(zooms)
-                        .child(
-                            option(
-                                "video-360".into(),
-                                tr("360° view (drag to look around)").into(),
-                                adjust.view360.is_some(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.adjust_video(|v| v.toggle_view360(), cx)
-                            })),
-                        )
-                        .child(
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.adjust_video(|v| v.toggle_view360(), cx)
+                        })),
+                    )
+                    .when(gpu, |panel| {
+                        panel.child(
                             option(
                                 "video-puzzle".into(),
                                 tr("Puzzle (click two tiles to swap them)").into(),
@@ -4081,14 +4096,15 @@ impl Flick {
                                 this.adjust_video(|v| v.toggle_puzzle(seed), cx)
                             })),
                         )
-                        .when_some(walls, |panel, walls| {
-                            panel.child(heading(tr("Video wall"))).child(walls)
-                        })
-                        .child(heading(tr("Deinterlace")))
-                        .child(deinterlacing)
-                        .child(heading(tr("Effects")))
-                        .child(effects)
-                        .child(heading(tr("Picture")));
+                    })
+                    .when_some(walls, |panel, walls| {
+                        panel.child(heading(tr("Video wall"))).child(walls)
+                    })
+                    .child(heading(tr("Deinterlace")))
+                    .child(deinterlacing)
+                    .child(heading(tr("Effects")))
+                    .child(effects)
+                    .child(heading(tr("Picture")));
                 for (index, color) in Color::ALL.into_iter().enumerate() {
                     panel = panel.child(self.color_row(index, color, cx));
                 }

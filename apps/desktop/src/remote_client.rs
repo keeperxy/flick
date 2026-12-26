@@ -131,7 +131,7 @@ impl ServerView {
         let count = self.listing.as_ref().map(|listing| listing.videos.len());
         let videos = |count: usize| {
             if count == 1 {
-                "1 video".to_owned()
+                tr("1 video").to_owned()
             } else {
                 trf("{0} videos", &[&count])
             }
@@ -386,7 +386,10 @@ impl RemoteState {
         settings.remote.progress.retain(|entry| entry.server != id);
         settings.remote.queued.retain(|entry| entry.server != id);
         let inner = self.inner.get_mut();
-        inner.servers.remove(id);
+        if let Some(remote) = inner.servers.remove(id) {
+            // Serialize eviction with an in-flight write, and reject future writes by this server.
+            *remote.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        }
         inner.machines.remove(id);
         inner.resolves.remove(id);
         inner.replays.remove(id);
@@ -946,6 +949,7 @@ impl Inner {
 /// Runtime state of one paired server.
 #[derive(Default)]
 struct Remote {
+    retired: Arc<std::sync::Mutex<bool>>,
     /// The server's name in settings, for messages written off the settings.
     name: String,
     endpoint: Option<Endpoint>,
@@ -969,6 +973,7 @@ impl Remote {
             server_id: server_id.to_owned(),
             generation: self.generation,
             cache: cache.to_owned(),
+            retired: self.retired.clone(),
         })
     }
 }
@@ -1145,6 +1150,7 @@ enum Request {
         generation: u64,
         /// Where a good listing is saved.
         cache: PathBuf,
+        retired: Arc<std::sync::Mutex<bool>>,
     },
     Poster {
         endpoint: Endpoint,
@@ -1403,6 +1409,7 @@ async fn handle(http: &reqwest::Client, request: Request) -> Reply {
             server_id,
             generation,
             cache,
+            retired,
         } => {
             let result = match get(
                 http,
@@ -1419,8 +1426,14 @@ async fn handle(http: &reqwest::Client, request: Request) -> Reply {
             if let Ok(library) = &result {
                 let library = library.clone();
                 let id = server_id.clone();
-                let saved =
-                    tokio::task::spawn_blocking(move || save_cache(&cache, &id, &library)).await;
+                let saved = tokio::task::spawn_blocking(move || {
+                    let retired = retired.lock().unwrap_or_else(|e| e.into_inner());
+                    if *retired {
+                        return Ok(());
+                    }
+                    save_cache(&cache, &id, &library)
+                })
+                .await;
                 if let Ok(Err(error)) = saved {
                     tracing::debug!(%error, "Could not cache a remote listing");
                 }
@@ -2471,18 +2484,22 @@ fn server_message(body: &[u8]) -> Option<String> {
 // client boundary and retain any further diagnostics the server supplied.
 pub(super) fn localize_server_message(message: &str) -> String {
     let localized = match message {
-        "This video is still downloading on the server" => {
+        "This video is still downloading on the server"
+        | "This video is still downloading on the server and has not been verified yet." => {
             tr("This video is still downloading on the server")
         }
-        "The server could not read this video's length" => {
+        "The server could not read this video's length"
+        | "The server could not read this video's length, so it cannot transcode it. Choose Original quality." => {
             tr("The server could not read this video's length")
         }
-        "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries." => {
+        "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries."
+        | "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries, or start flick-serve with --allow-downloads." => {
             tr(
                 "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.",
             )
         }
-        "This is a share of the owner's files; remove it with Keep Files" => {
+        "This is a share of the owner's files; remove it with Keep Files"
+        | "This is a shared folder on its owner's Mac. Remove it with Keep Files." => {
             tr("This is a share of the owner's files; remove it with Keep Files")
         }
         "Files are still being checked. Try again when checking finishes." => {
@@ -2892,7 +2909,7 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
             }),
         (Command::FetchStart { .. }, Ok(body)) => parse_fetch_id(&body)
             .map(|id| Outcome::FetchStarted { id })
-            .ok_or_else(|| unreadable("answer")),
+            .ok_or_else(|| unreadable(tr("answer"))),
         (Command::Browse { .. }, Ok(body)) => serde_json::from_slice(&body)
             .map(Outcome::Browsed)
             .map_err(|_| unreadable(tr("folder list"))),
@@ -3506,7 +3523,13 @@ pub fn unanswered_resolve_question(name: &str) -> String {
 /// The one notification for a sent queue, if anything was answered.
 pub fn replay_notification(name: &str, sent: usize, refused: usize) -> Option<(String, String)> {
     let name = display_name(name);
-    let plural = |count: usize| if count == 1 { "download" } else { "downloads" };
+    let plural = |count: usize| {
+        if count == 1 {
+            tr("download")
+        } else {
+            tr("downloads")
+        }
+    };
     let body = match (sent, refused) {
         (0, 0) => return None,
         (sent, 0) => trf("Sent {0} queued {1} to {2}", &[&sent, &plural(sent), &name]),

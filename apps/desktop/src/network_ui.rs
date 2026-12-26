@@ -1024,7 +1024,7 @@ impl Flick {
                 let title = display_name(&folder.title, tr("Folder"));
                 let name = title.to_owned();
                 let detail = match folder.child_count {
-                    Some(1) => "1 item".to_owned(),
+                    Some(1) => tr("1 item").to_owned(),
                     Some(count) => trf("{0} items", &[&count]),
                     None => tr("Folder").to_owned(),
                 };

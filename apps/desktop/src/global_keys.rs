@@ -25,9 +25,9 @@ pub const KEYS: [(Shortcut, &str, u32); 8] = [
 /// How Settings describes the keys.
 pub fn description() -> String {
     let keys: Vec<&str> = KEYS.iter().map(|(_, key, _)| *key).collect();
-    format!(
-        "⌃⌥⌘ with {}: play or pause, seek, previous and next, volume, and mute",
-        keys.join(" ")
+    crate::i18n::trf(
+        "⌃⌥⌘ with {0}: play or pause, seek, previous and next, volume, and mute",
+        &[&keys.join(" ")],
     )
 }
 

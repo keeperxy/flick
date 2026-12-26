@@ -315,7 +315,7 @@ impl Flick {
                     .child(if raised == 0 {
                         tr("Bottom").to_owned()
                     } else {
-                        format!("{raised}% up")
+                        trf("{0}% up", &[&raised])
                     }),
             )
             .child(self.slider(
@@ -986,6 +986,9 @@ impl Flick {
                                 this.persist();
                                 // A running server keeps its password until
                                 // it restarts.
+                                if let Some(remote) = &mut this.web_remote {
+                                    remote.stop_listening();
+                                }
                                 this.web_remote = None;
                                 this.apply_web_remote();
                                 cx.notify();
@@ -1138,8 +1141,8 @@ impl Flick {
                 "{} · {}",
                 folder.display(),
                 match count {
-                    1 => "1 video".to_owned(),
-                    n => format!("{n} videos"),
+                    1 => tr("1 video").to_owned(),
+                    n => trf("{0} videos", &[&n]),
                 }
             );
             let (rescan, remove) = (folder.clone(), folder.clone());
@@ -1148,14 +1151,14 @@ impl Flick {
                 .child(self.icon_button(
                     ("library-folder-rescan", index),
                     "rotate-cw",
-                    format!("Add new videos from {}", folder.display()),
+                    trf("Add new videos from {0}", &[&folder.display()]),
                     cx,
                     move |this, window, cx| this.import_folder(rescan.clone(), window, cx),
                 ))
                 .child(self.icon_button(
                     ("library-folder-remove", index),
                     "x",
-                    format!("Remove {} from the library", folder.display()),
+                    trf("Remove {0} from the library", &[&folder.display()]),
                     cx,
                     move |this, window, cx| this.request_folder_removal(remove.clone(), window, cx),
                 ));
@@ -1179,11 +1182,14 @@ impl Flick {
                 row(
                     &t,
                     Some("film"),
-                    "Other videos",
+                    tr("Other videos"),
                     Some(
                         match outside {
-                            1 => "1 video opened, added, or downloaded on its own".to_owned(),
-                            n => format!("{n} videos opened, added, or downloaded on their own"),
+                            1 => tr("1 video opened, added, or downloaded on its own").to_owned(),
+                            n => trf(
+                                "{0} videos opened, added, or downloaded on their own",
+                                &[&n],
+                            ),
                         }
                         .into(),
                     ),
@@ -1196,19 +1202,19 @@ impl Flick {
             row(
                 &t,
                 Some("folder-plus"),
-                "Library folders",
+                tr("Library folders"),
                 Some(
                     if data.library_folders().is_empty() {
-                        "None yet. Videos in added folders and their subfolders join the library"
+                        tr("None yet. Videos in added folders and their subfolders join the library")
                     } else {
-                        "Adding a folder that holds listed folders merges them"
+                        tr("Adding a folder that holds listed folders merges them")
                     }
                     .into(),
                 ),
                 self.button(
                     "library-folder-add",
                     Some("folder-plus"),
-                    "Add Folder…",
+                    tr("Add Folder…"),
                     false,
                     cx,
                     |this, window, cx| this.handle(Control::AddFolder, window, cx),
@@ -1221,21 +1227,21 @@ impl Flick {
                 row(
                     &t,
                     Some("x"),
-                    "Remove everything",
+                    tr("Remove everything"),
                     Some(
-                        format!(
-                            "{} in the library. Files stay on disk",
-                            match data.library.len() {
-                                1 => "1 video".to_owned(),
-                                n => format!("{n} videos"),
-                            }
+                        trf(
+                            "{0} in the library. Files stay on disk",
+                            &[&match data.library.len() {
+                                1 => tr("1 video").to_owned(),
+                                n => trf("{0} videos", &[&n]),
+                            }],
                         )
                         .into(),
                     ),
                     self.button(
                         "library-remove-all",
                         None,
-                        "Remove All…",
+                        tr("Remove All…"),
                         false,
                         cx,
                         |this, window, cx| this.request_remove_all(window, cx),
@@ -1245,7 +1251,7 @@ impl Flick {
             );
         }
         v_flex()
-            .child(section_title(&t, "Library"))
+            .child(section_title(&t, tr("Library")))
             .child(group(&t, rows))
     }
 
@@ -1458,7 +1464,15 @@ impl Flick {
             prompt: Some(tr("Save screenshots here").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
+            let picked = receiver.await;
+            if matches!(picked, Err(_) | Ok(Err(_))) {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(tr("The file picker could not open.").into());
+                    cx.notify();
+                });
+                return;
+            }
+            if let Ok(Ok(Some(paths))) = picked
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, _, cx| {
@@ -2110,7 +2124,15 @@ impl Flick {
             ),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
+            let picked = receiver.await;
+            if matches!(picked, Err(_) | Ok(Err(_))) {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(tr("The file picker could not open.").into());
+                    cx.notify();
+                });
+                return;
+            }
+            if let Ok(Ok(Some(paths))) = picked
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, _, cx| {

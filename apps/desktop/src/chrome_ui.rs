@@ -1671,7 +1671,9 @@ impl Flick {
                     control(area, id)
                         .size(px(size))
                         .rounded(px(radius))
-                        .when(live, |d| d.hover(move |s| s.bg(hover)))
+                        .when(live && id != "window-close", |d| {
+                            d.hover(move |s| s.bg(hover))
+                        })
                         .child(icon(name, icon_size, fg))
                 };
                 h_flex()
@@ -2565,6 +2567,10 @@ pub(super) fn row(
 
 /// A group heading above a grouped list or grid.
 pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
+    named_section(t, t.case(text))
+}
+
+pub(super) fn named_section(t: &Theme, text: impl Into<SharedString>) -> Div {
     let text = text.into();
     let heading = div()
         .relative()
@@ -2598,7 +2604,7 @@ pub(super) fn section_title(t: &Theme, text: impl Into<SharedString>) -> Div {
             .font_weight(FontWeight::SEMIBOLD),
         Style::PostHog => heading.text_size(t.font(16.)).font_weight(FontWeight::BOLD),
     }
-    .child(t.case(text))
+    .child(text)
 }
 
 /// A turning arc for waits that take a while. Shown only while something

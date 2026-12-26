@@ -103,7 +103,7 @@ impl RemoteSettings {
 /// A paired server. `id` is random and local; it keys progress entries so
 /// renaming or re-pairing a server keeps its positions. `Debug` redacts the
 /// token.
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RemoteServer {
     pub id: String,

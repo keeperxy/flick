@@ -36,9 +36,8 @@ pub(super) struct RemoteUiState {
     pub(super) notice: Option<String>,
     /// Subtitle downloads for the playing remote video.
     subtitles: HashMap<SubtitleRef, SubtitleLoad>,
-    /// OpenSubtitles hashes by (server, video); None when the server could
-    /// not compute one.
-    hashes: HashMap<(String, String), Option<String>>,
+    /// Only successful hashes are reusable. Retry transient errors on a new search.
+    hashes: HashMap<(String, String), String>,
     /// A subtitle search waiting for its hash: server, video, generation.
     awaiting_hash: Option<(String, String, u64)>,
     /// When the pairing string was last copied, for the button's label.
@@ -245,6 +244,19 @@ pub(super) struct PendingPlayback {
 }
 
 impl RemoteUiState {
+    fn receive_hash(&mut self, key: &(String, String), hash: Option<&String>) -> Option<u64> {
+        if let Some(hash) = hash {
+            self.hashes.insert(key.clone(), hash.clone());
+        }
+        let (server, video, generation) = self.awaiting_hash.as_ref()?;
+        if server != &key.0 || video != &key.1 {
+            return None;
+        }
+        let generation = *generation;
+        self.awaiting_hash = None;
+        Some(generation)
+    }
+
     /// Forgets per-video player state when another video (or tier) loads;
     /// libmpv drops added subtitle files with the old file.
     pub(super) fn reset_player(&mut self) {
@@ -1629,7 +1641,7 @@ impl Flick {
             let mut header = h_flex()
                 .gap_3()
                 .items_center()
-                .child(section_title(&t, server.name.clone()))
+                .child(super::chrome_ui::named_section(&t, server.name.clone()))
                 .child(
                     div()
                         .mb_2()
@@ -1894,21 +1906,11 @@ impl Flick {
                         d.child(corner_badge(t, kept).left(px(6.)))
                     })
                     .when_some(card.badge.filter(|_| width >= 120.), |d, badge| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(6.))
-                                .right(px(6.))
-                                .px_1p5()
-                                .rounded(px(4.))
-                                .bg(rgba(0x000000b3))
-                                .text_color(rgb(0xffffff))
-                                .text_size(t.font(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(badge),
-                        )
+                        d.child(corner_badge(t, badge).right(px(6.)))
                     })
-                    .child(
+                    .child(if t.style == Style::Mac {
+                        super::library_ui::grid_hover_ring(t, group_name.clone())
+                    } else {
                         div()
                             .absolute()
                             .inset_0()
@@ -1927,8 +1929,8 @@ impl Flick {
                                     .rounded_full()
                                     .bg(rgba(0xffffff33))
                                     .child(icon("play", 22., rgb(0xffffff))),
-                            ),
-                    )
+                            )
+                    })
                     .when_some(card.progress, |d, progress| {
                         d.child(
                             div()
@@ -2129,7 +2131,7 @@ impl Flick {
         let remote = self.remote_source()?;
         let key = (remote.server_id.clone(), remote.video_id.clone());
         if let Some(hash) = self.remote_ui.hashes.get(&key) {
-            return Some(hash.clone());
+            return Some(Some(hash.clone()));
         }
         self.remote.fetch_hash(&key.0, &key.1);
         self.remote_ui.awaiting_hash = Some((key.0, key.1, generation));
@@ -2138,6 +2140,13 @@ impl Flick {
 
     /// Finished subtitle downloads and hash requests from the remote client.
     pub(super) fn apply_remote_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.remote_ui.discovery.woke.is_empty() {
+            for server in self.remote.servers(&self.store.data) {
+                if server.status.is_online() {
+                    self.remote_ui.discovery.woke.remove(&server.id);
+                }
+            }
+        }
         for ready in self.remote.take_ready() {
             let current = self
                 .remote_source()
@@ -2180,12 +2189,12 @@ impl Flick {
                         .inspect_err(|error| tracing::debug!(%error, "No remote video hash"))
                         .ok();
                     let key = (server_id, video_id);
-                    self.remote_ui.hashes.insert(key.clone(), hash.clone());
-                    let Some((server, video, generation)) = self.remote_ui.awaiting_hash.take()
-                    else {
+                    let Some(generation) = self.remote_ui.receive_hash(&key, hash.as_ref()) else {
                         continue;
                     };
-                    if (server, video) == key && generation == self.subtitle_search.generation {
+                    if current.as_ref() == Some(&key)
+                        && generation == self.subtitle_search.generation
+                    {
                         self.send_subtitle_search(None, hash, cx);
                     }
                 }
@@ -2688,6 +2697,15 @@ impl Flick {
     }
 
     fn choose_share_machine(&mut self, machine: Option<String>, cx: &mut Context<Self>) {
+        if self
+            .remote_ui
+            .save_to
+            .share
+            .as_ref()
+            .is_some_and(|sheet| sheet.sharing.is_some())
+        {
+            return;
+        }
         self.remote
             .remember_destination(Sheet::Share, machine.clone());
         let Some(sheet) = self.remote_ui.save_to.share.as_mut() else {
@@ -2894,12 +2912,12 @@ impl Flick {
                 }
             }
             (Command::Share { dir }, result) => {
-                let sheet = save_to
-                    .share
-                    .as_mut()
-                    .filter(|sheet| sheet.sharing.as_deref() == Some(dir.as_str()));
+                let sheet = save_to.share.as_mut().filter(|sheet| {
+                    sheet.machine.as_deref() == Some(server_id.as_str())
+                        && sheet.sharing.as_deref() == Some(dir.as_str())
+                });
                 match (result, sheet) {
-                    (Ok(Outcome::Shared(shared)), _) => {
+                    (Ok(Outcome::Shared(shared)), Some(_)) => {
                         save_to.share = None;
                         save_to.shared_on = Some(name);
                         self.magnet_field
@@ -2953,7 +2971,14 @@ impl Flick {
             .enumerate()
         {
             let on = destination.id.as_deref() == selected;
-            let enabled = destination.selectable(sheet);
+            let busy = sheet == Sheet::Share
+                && self
+                    .remote_ui
+                    .save_to
+                    .share
+                    .as_ref()
+                    .is_some_and(|sheet| sheet.sharing.is_some());
+            let enabled = !busy && destination.selectable(sheet);
             let detail = destination.detail(sheet);
             let id = ElementId::from((name, index));
             let mut item = div()
@@ -3006,7 +3031,13 @@ impl Flick {
                     );
                 segments = segments.child(self.focusable(item, &id, None, 5., (0., 0.), cx));
             } else {
-                segments = segments.child(item.opacity(0.45));
+                segments = segments.child(
+                    item.opacity(0.45).a11y(
+                        A11y::new(id, A11yRole::Tab, &destination.name)
+                            .selected(on)
+                            .disabled(true),
+                    ),
+                );
             }
         }
         v_flex()
@@ -3284,7 +3315,11 @@ impl Flick {
                 row(
                     &t,
                     Some("share-2"),
-                    tr("Files or a folder on this Mac"),
+                    if cfg!(target_os = "macos") {
+                        tr("Files or a folder on this Mac")
+                    } else {
+                        tr("Files or a folder on this computer")
+                    },
                     Some(tr("Keep Flick open while others download").into()),
                     self.button(
                         "share-sheet-choose",
@@ -3342,7 +3377,11 @@ impl Flick {
                                     trf("Creating piece hashes for {0} on {1}…", &[&path, &name])
                                 }
                                 None => trf(
-                                    "Seeds from {0} and keeps going after this Mac closes",
+                                    if cfg!(target_os = "macos") {
+                                        tr("Seeds from {0} and keeps going after this Mac closes")
+                                    } else {
+                                        tr("Seeds from {0} and keeps going after this computer closes")
+                                    },
                                     &[&name],
                                 ),
                             }
@@ -3511,7 +3550,7 @@ impl Flick {
             .map(|(index, machine)| {
                 let mut section = v_flex()
                     .mt_6()
-                    .child(section_title(&t, machine.name.clone()));
+                    .child(super::chrome_ui::named_section(&t, machine.name.clone()));
                 let status = statuses
                     .get(&machine.server_id)
                     .cloned()
@@ -3813,6 +3852,21 @@ impl Flick {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unrelated_hash_leaves_the_new_search_waiting_and_failure_is_retryable() {
+        let mut state = super::RemoteUiState::default();
+        let other = ("old".to_owned(), "clip".to_owned());
+        let current = ("new".to_owned(), "clip".to_owned());
+        state.awaiting_hash = Some((current.0.clone(), current.1.clone(), 42));
+        assert_eq!(
+            state.receive_hash(&other, Some(&"old-hash".to_owned())),
+            None
+        );
+        assert_eq!(state.receive_hash(&current, None), Some(42));
+        assert!(!state.hashes.contains_key(&current));
+        assert_eq!(state.hashes[&other], "old-hash");
+    }
+
     use super::*;
     use flick_remote::protocol::Episode;
 

@@ -593,21 +593,21 @@ impl Flick {
         let count = removal.videos.len();
         let confirm = self.folder_removal_confirmable();
         let videos = |n: usize| match n {
-            1 => "1 video".to_owned(),
-            n => format!("{n} videos"),
+            1 => tr("1 video").to_owned(),
+            n => trf("{0} videos", &[&n]),
         };
         let (title, detail, message, label) = match &removal.folder {
             Some(folder) => (
-                "Remove Library Folder",
+                tr("Remove Library Folder"),
                 folder.display().to_string(),
                 match count {
-                    0 => "Remove this folder from your library? None of its videos are in the library.".to_owned(),
-                    1 => "Remove this folder and its 1 video from your library? The file stays on disk. Its viewing history and saved position are removed.".to_owned(),
-                    n => format!("Remove this folder and its {n} videos, including those in subfolders, from your library? The files stay on disk. Their viewing history and saved positions are removed."),
+                    0 => tr("Remove this folder from your library? None of its videos are in the library.").to_owned(),
+                    1 => tr("Remove this folder and its 1 video from your library? The file stays on disk. Its viewing history and saved position are removed.").to_owned(),
+                    n => trf("Remove this folder and its {0} videos, including those in subfolders, from your library? The files stay on disk. Their viewing history and saved positions are removed.", &[&n]),
                 },
                 match count {
-                    0 => "Remove Folder".to_owned(),
-                    n => format!("Remove Folder and {}", videos(n)),
+                    0 => tr("Remove Folder").to_owned(),
+                    n => trf("Remove Folder and {0}", &[&videos(n)]),
                 },
             ),
             None => {
@@ -615,27 +615,27 @@ impl Flick {
                 let what = match (count, folders) {
                     (0, 0) => String::new(),
                     (n, 0) => videos(n),
-                    (0, 1) => "1 folder".to_owned(),
-                    (0, f) => format!("{f} folders"),
-                    (n, 1) => format!("{} and 1 folder", videos(n)),
-                    (n, f) => format!("{} and {f} folders", videos(n)),
+                    (0, 1) => tr("1 folder").to_owned(),
+                    (0, f) => trf("{0} folders", &[&f]),
+                    (n, 1) => trf("{0} and 1 folder", &[&videos(n)]),
+                    (n, f) => trf("{0} and {1} folders", &[&videos(n), &f]),
                 };
                 (
-                    "Remove Everything from Library",
+                    tr("Remove Everything from Library"),
                     what.clone(),
                     if confirm {
-                        "Remove every video and folder from your library? The files stay on disk. All viewing history and saved positions of these videos are removed. Add folders again to bring videos back.".to_owned()
+                        tr("Remove every video and folder from your library? The files stay on disk. All viewing history and saved positions of these videos are removed. Add folders again to bring videos back.").to_owned()
                     } else {
-                        "Your library is already empty.".to_owned()
+                        tr("Your library is already empty.").to_owned()
                     },
-                    format!("Remove {what}"),
+                    trf("Remove {0}", &[&what]),
                 )
             }
         };
         let mut actions = h_flex().gap_2().justify_end().child(self.button(
             "folder-removal-close",
             None,
-            if confirm { "Cancel" } else { "Close" },
+            if confirm { tr("Cancel") } else { tr("Close") },
             false,
             cx,
             |this, window, cx| {
@@ -680,7 +680,6 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.library_removal_epoch = self.library_removal_epoch.wrapping_add(1);
-        self.open_generation = self.open_generation.wrapping_add(1);
         let requested: HashSet<_> = paths.iter().collect();
         let identities: HashSet<_> = paths
             .iter()

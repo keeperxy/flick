@@ -1,4 +1,5 @@
 use super::Device;
+use crate::i18n::{tr, trf};
 use crate::{playback::Track, source::Source};
 use anyhow::{Context, Result, bail, ensure};
 use flick_cast::{
@@ -11,11 +12,15 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-const REMOTE_UNAVAILABLE: &str =
-    "This TV can't open a paired library. Keep a copy on this computer to play it on the TV.";
-const WEB_UNAVAILABLE: &str = "This link isn't a direct video or audio URL the TV can open.";
-const LOCAL_URL: &str =
-    "This link points to this computer's loopback address. The TV can't open it.";
+fn remote_unavailable() -> &'static str {
+    tr("This TV can't open a paired library. Keep a copy on this computer to play it on the TV.")
+}
+fn web_unavailable() -> &'static str {
+    tr("This link isn't a direct video or audio URL the TV can open.")
+}
+fn local_url() -> &'static str {
+    tr("This link points to this computer's loopback address. The TV can't open it.")
+}
 
 pub(super) enum Media {
     File(PathBuf),
@@ -25,15 +30,15 @@ pub(super) enum Media {
 pub(super) fn choose_media(source: Source) -> Result<Media> {
     let url = match source {
         Source::Local(path) => return Ok(Media::File(path)),
-        Source::Remote(_) => bail!(REMOTE_UNAVAILABLE),
-        Source::Stream { url, .. } => Url::parse(&url).context(WEB_UNAVAILABLE)?,
+        Source::Remote(_) => bail!(remote_unavailable()),
+        Source::Stream { url, .. } => Url::parse(&url).context(web_unavailable())?,
     };
     ensure!(
         matches!(url.scheme(), "http" | "https")
             && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none(),
-        WEB_UNAVAILABLE
+        web_unavailable()
     );
     let host = url.host_str().unwrap_or_default().trim_end_matches('.');
     let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
@@ -44,7 +49,7 @@ pub(super) fn choose_media(source: Source) -> Result<Media> {
                 let ip = ip.to_canonical();
                 ip.is_loopback() || ip.is_unspecified()
             }),
-        LOCAL_URL
+        local_url()
     );
     let path = Path::new(url.path());
     let mime = match path.extension().and_then(|ext| ext.to_str()) {
@@ -73,16 +78,16 @@ async fn probe_type(url: &Url) -> Result<String> {
         .head(url.clone())
         .send()
         .await
-        .context(WEB_UNAVAILABLE)?
+        .context(web_unavailable())?
         .error_for_status()
-        .context(WEB_UNAVAILABLE)?;
+        .context(web_unavailable())?;
     response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|mime| mime.to_str().ok())
         .and_then(media_type)
         .map(str::to_owned)
-        .context(WEB_UNAVAILABLE)
+        .context(web_unavailable())
 }
 
 pub(crate) struct Request {
@@ -115,12 +120,13 @@ pub(super) async fn prepare(
         let address = device
             .address()
             .await
-            .context("Can't find the TV's address.")?;
-        let host = flick_cast::local_ipv4_for(address)
-            .context("Can't find a local address to share this video with the TV.")?;
+            .context(tr("Can't find the TV's address."))?;
+        let host = flick_cast::local_ipv4_for(address).context(tr(
+            "Can't find a local address to share this video with the TV.",
+        ))?;
         let server = MediaServer::bind(SocketAddrV4::new(host, 0))
             .await
-            .context("Can't share files with the TV.")?;
+            .context(tr("Can't share files with the TV."))?;
         Some((server, host))
     } else {
         None
@@ -132,7 +138,7 @@ pub(super) async fn prepare(
             let media = server
                 .serve_file(&path, *host)
                 .await
-                .context("Can't open the local file for the TV.")?;
+                .context(tr("Can't open the local file for the TV."))?;
             LoadRequest::new(media.url, media.content_type)
         }
         Media::Url(url, mime) => {
@@ -153,16 +159,18 @@ pub(super) async fn prepare(
             }
         }
         if let Some((path, language)) = subtitle {
-            let url = serve_subtitle(server, &path, *host)
-                .await
-                .context("Can't read the subtitle file. Choose a readable SRT or WebVTT file.")?;
-            load.tracks.push(TextTrack {
-                id: 1,
-                url,
-                name: "Subtitles".into(),
-                language,
-            });
-            load.active_track_ids.push(1);
+            match serve_subtitle(server, &path, *host).await {
+                Ok(url) => {
+                    load.tracks.push(TextTrack {
+                        id: 1,
+                        url,
+                        name: tr("Subtitles").into(),
+                        language,
+                    });
+                    load.active_track_ids.push(1);
+                }
+                Err(error) => tracing::debug!(%error, "Could not share optional subtitles"),
+            }
         }
     }
     Ok((load, server.map(|(server, _)| server)))
@@ -196,7 +204,10 @@ fn check_compatibility(path: &Path, tracks: &[Track]) -> Result<()> {
             (true, false) => format!("this {container} file"),
             (true, true) => "this file".into(),
         };
-        bail!("This TV can't play {format}. Try a Cast-ready MP4 (H.264 video and AAC audio).");
+        bail!(trf(
+            "This TV can't play {0}. Try a Cast-ready MP4 (H.264 video and AAC audio).",
+            &[&format]
+        ));
     }
     Ok(())
 }
@@ -214,17 +225,16 @@ fn subtitle_extension(path: &Path) -> Option<&str> {
 }
 
 async fn subtitle_path(media: &Media, tracks: &[Track]) -> Option<(PathBuf, Option<String>)> {
-    let loaded = tracks.iter().filter_map(|track| {
+    let mut loaded = tracks.iter().filter_map(|track| {
         let path = track.external_path.as_ref()?;
         (track.kind == "sub" && subtitle_extension(path).is_some()).then_some((track, path))
     });
-    if let Some((track, path)) = loaded
-        .clone()
-        .find(|(track, _)| track.selected)
-        .or_else(|| loaded.into_iter().next())
-    {
+    if let Some((track, path)) = loaded.find(|(track, _)| track.selected) {
         let language = (!track.language.is_empty()).then(|| track.language.clone());
         return Some((path.clone(), language));
+    }
+    if tracks.iter().any(|track| track.kind == "sub") {
+        return None;
     }
     let Media::File(path) = media else {
         return None;
@@ -249,15 +259,24 @@ async fn subtitle_path(media: &Media, tracks: &[Track]) -> Option<(PathBuf, Opti
     candidates.into_iter().next().map(|(_, path)| (path, None))
 }
 
+fn decode_subtitle(bytes: &[u8]) -> Result<String> {
+    match crate::subtitles::decode(bytes) {
+        Ok(text) => Ok(text),
+        Err(error) if bytes.contains(&0) => Err(error),
+        Err(_) => Ok(encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned()),
+    }
+}
+
 async fn serve_subtitle(server: &MediaServer, path: &Path, host: Ipv4Addr) -> Result<String> {
     const LIMIT: u64 = 5 * 1024 * 1024;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     tokio::fs::File::open(path)
         .await?
         .take(LIMIT + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .await?;
-    ensure!(text.len() as u64 <= LIMIT, "Subtitle file exceeds 5 MiB");
+    ensure!(bytes.len() as u64 <= LIMIT, "Subtitle file exceeds 5 MiB");
+    let mut text = decode_subtitle(&bytes)?;
     if subtitle_extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case("srt")) {
         text = srt_to_vtt(&text).context("No SRT cues found")?;
     }
@@ -325,6 +344,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cast_accepts_bom_and_legacy_subtitles() {
+        assert_eq!(decode_subtitle(b"Caf\xe9").unwrap(), "Café");
+        assert_eq!(decode_subtitle(b"\xff\xfe\xe9\x00").unwrap(), "é");
+    }
+
+    #[tokio::test]
+    async fn disabled_subtitles_stay_off_even_with_an_adjacent_srt() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = Media::File(dir.path().join("movie.mp4"));
+        let path = dir.path().join("movie.srt");
+        std::fs::write(&path, "sample").unwrap();
+        let mut track = Track {
+            kind: "sub".into(),
+            external_path: Some(path.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            subtitle_path(&media, std::slice::from_ref(&track)).await,
+            None
+        );
+        track.selected = true;
+        assert_eq!(subtitle_path(&media, &[track]).await, Some((path, None)));
+    }
+
+    #[test]
     fn converts_srt_timestamps_and_preserves_multiline_dialogue() {
         let text = "\u{feff}1\r\n00:01:02,300 --> 00:01:05,001\r\n<i>Héllo, world!</i>\r\n你好\r\n \r\n00:01:05,200 --> 00:01:07,000 X1:20\r\nNext\r\n";
         assert_eq!(
@@ -378,7 +422,7 @@ mod tests {
             token: "private-token".into(),
         });
         assert!(
-            matches!(choose_media(source), Err(error) if error.to_string() == REMOTE_UNAVAILABLE)
+            matches!(choose_media(source), Err(error) if error.to_string() == remote_unavailable())
         );
     }
 

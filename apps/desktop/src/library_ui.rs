@@ -499,7 +499,7 @@ fn reveal_on_hover(el: Div, group: SharedString, revealed: bool) -> Div {
 /// inside the poster, with a 1 px ring of the page color inside it, so the
 /// ring shows on dark and light posters alike. It shows only while `group`
 /// is hovered, over the poster and outside the card's layout.
-fn grid_hover_ring(t: &Theme, group: SharedString) -> Div {
+pub(super) fn grid_hover_ring(t: &Theme, group: SharedString) -> Div {
     let page = if t.dark {
         rgba(0x00000066)
     } else {
@@ -1490,7 +1490,10 @@ impl Flick {
                     self.subtitle_search.results = Some(result);
                 }
                 ServiceEvent::Subtitles { .. } => {}
-                ServiceEvent::SubtitleSaved(result) => {
+                ServiceEvent::SubtitleSaved(generation, result) => {
+                    if generation != self.subtitle_search.generation {
+                        continue;
+                    }
                     self.subtitle_search.downloading = None;
                     match result {
                         Ok(path) => {
@@ -1854,7 +1857,15 @@ impl Flick {
             prompt: Some(tr("Download to folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
+            let picked = receiver.await;
+            if matches!(picked, Err(_) | Ok(Err(_))) {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(tr("The file picker could not open.").into());
+                    cx.notify();
+                });
+                return;
+            }
+            if let Ok(Ok(Some(paths))) = picked
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update_in(cx, |this, _, cx| {
@@ -5009,7 +5020,7 @@ impl Flick {
                         div()
                             .text_size(t.font(12.))
                             .text_color(t.muted)
-                            .child(format!("{} videos", paths.len())),
+                            .child(trf("{0} videos", &[&paths.len()])),
                     )
                     .child(layout),
             );
@@ -5825,15 +5836,20 @@ impl Flick {
             }
             if !self.downloads.is_empty() || remote_transfers {
                 // Pause All and Resume All cover every machine.
-                let all_paused = self
-                    .downloads
-                    .iter()
-                    .all(|d| d.state == flick_torrent::TransferState::Paused)
-                    && machines.iter().all(|m| {
-                        m.transfers
-                            .iter()
-                            .all(|row| row.phase == flick_remote::protocol::TransferPhase::Paused)
-                    });
+                let all_paused = self.downloads.iter().all(|d| {
+                    matches!(
+                        d.state,
+                        flick_torrent::TransferState::Paused | flick_torrent::TransferState::Error
+                    )
+                }) && machines.iter().all(|m| {
+                    m.transfers.iter().all(|row| {
+                        matches!(
+                            row.phase,
+                            flick_remote::protocol::TransferPhase::Paused
+                                | flick_remote::protocol::TransferPhase::Error
+                        )
+                    })
+                });
                 page = page.child(
                     h_flex()
                         .justify_between()
