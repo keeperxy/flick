@@ -31,10 +31,13 @@ Run these before opening a pull request. CI runs them on Linux, Windows, and mac
 
 ```sh
 cargo fmt --all -- --check
-cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
+
+Clippy type-checks everything `cargo check` does, so there is no need to run both.
+
+To validate a merge, run `scripts/validate-merge.sh` instead. It does the quick checks first, runs every test, checks release-only code without a release build, and keeps the logs in `target/validation/`.
 
 On a Mac without full Xcode, the desktop target cannot build its Metal shaders. The dev-only `runtime-shaders` feature compiles them at run time instead, so the desktop code can still be type-checked and unit-tested. It is not a shipping build, and passing it says nothing about playback:
 
