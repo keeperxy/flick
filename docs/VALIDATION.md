@@ -283,6 +283,10 @@ The user asked for a design council on the app's UX, especially how much Setting
   - The last row of the Playback group ("Player controls") and of the Subtitles group ("Subtitle languages") is clipped: the description is hidden and the control is cut in half.
   - After Settings was scrolled, `show_page` opened Keyboard Shortcuts at the bottom, because nothing resets `page_scroll` on a page change.
 - **Not done:** no real clicks or typing. The captures show stills only, not motion or how the pages feel in use. Only the macOS style was captured.
+### Release preparation skipped on forks on 2026-12-26
+
+On the fork, six of ten Prepare release runs from 2026-11-29 to 2026-12-21 failed, each with a 403 from GitHub. The log of the last one shows `knope` trying to edit upstream's pull request #61. The workflow parsed as YAML; the condition itself is only proven by a push to `main`.
+
 ### Play Folder queue order on 2026-12-15
 
 - **Linux desktop tests.** With the previous selection logic, a simulated BufferButler suggestion for E2 at 42 seconds bypassed the bonus file after E1. The new regression test passed with the fix, including a stop reply, disabled autoplay, folder end, repeat, and returning to ordinary episode playback. All nine selected tests passed with `FLICK_AUDIO=null cargo test --locked -p flick --bin flick -- play_folder queue::tests:: store::tests::transient playback_actor::tests::keep_open_credits`.
