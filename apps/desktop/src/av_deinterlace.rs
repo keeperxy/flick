@@ -435,16 +435,18 @@ impl Gpu {
                 return None;
             }
             let target = Owned(target);
+            let textures = [
+                (self.texture(source, 0)?, self.texture(target.0, 0)?),
+                (self.texture(source, 1)?, self.texture(target.0, 1)?),
+            ];
             let buffer: *mut AnyObject = msg_send![self.queue.0.cast::<AnyObject>(), commandBuffer];
             let encoder: *mut AnyObject = msg_send![buffer, computeCommandEncoder];
             let _: () = msg_send![
                 encoder,
                 setComputePipelineState: self.pipeline.0.cast::<AnyObject>()
             ];
-            let mut textures = Vec::with_capacity(4);
-            for plane in 0..2 {
-                let (from, from_texture) = self.texture(source, plane)?;
-                let (to, to_texture) = self.texture(target.0, plane)?;
+            for ((_, from_texture), (_, to_texture)) in &textures {
+                let (from_texture, to_texture) = (*from_texture, *to_texture);
                 let _: () = msg_send![encoder, setTexture: from_texture, atIndex: 0usize];
                 let _: () = msg_send![encoder, setTexture: to_texture, atIndex: 1usize];
                 let width: usize = msg_send![from_texture, width];
@@ -462,7 +464,6 @@ impl Gpu {
                         depth: 1,
                     }
                 ];
-                textures.extend([from, to]);
             }
             let _: () = msg_send![encoder, endEncoding];
             let _: () = msg_send![buffer, commit];
@@ -625,6 +626,9 @@ fn run(
                 }
                 // Wake shortly before the next frame is due; poll while
                 // paused or seeking.
+                if due.is_some_and(|deadline| deadline <= CACurrentMediaTime()) {
+                    due = None;
+                }
                 let until_due = due.map_or(0.01, |due| due - CACurrentMediaTime() - 0.002);
                 if until_due.is_finite() {
                     until_due.clamp(0.001, 0.01)

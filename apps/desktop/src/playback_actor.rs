@@ -199,7 +199,10 @@ impl State {
             speed,
             ..PlaybackSnapshot::default()
         };
-        self.facts = Facts::default();
+        self.facts = Facts {
+            audio_devices: std::mem::take(&mut self.facts.audio_devices),
+            ..Facts::default()
+        };
         self.dvd = None;
         self.bluray = None;
         self.accepted_generation = NO_GENERATION;
@@ -1673,6 +1676,12 @@ fn run(
             if !state.queue.stopped && active_request == state.requested {
                 state.facts = facts;
             }
+            facts_at = Instant::now();
+        } else if facts_at.elapsed() >= Duration::from_secs(1) {
+            // Device discovery belongs to the player, even while AVPlayer
+            // owns the current source and mpv has no loaded file.
+            let devices = player.audio_devices();
+            shared.lock().facts.audio_devices = devices;
             facts_at = Instant::now();
         }
         let state = shared.lock();

@@ -273,6 +273,7 @@ pub struct Native {
     filters: RefCell<Option<Vec<LayerFilter>>>,
     /// Automatic deinterlacing, as libmpv's `deinterlace` was last set.
     deinterlace: Cell<bool>,
+    audio_device: RefCell<Option<String>>,
 }
 
 impl Native {
@@ -287,6 +288,7 @@ impl Native {
             scale: Cell::new(1.),
             filters: RefCell::new(None),
             deinterlace: Cell::new(false),
+            audio_device: RefCell::default(),
         }
     }
 
@@ -349,7 +351,7 @@ impl Native {
             let effects = preferences
                 .native_audio_effects()
                 .ok_or_else(|| anyhow::anyhow!("Audio settings require libmpv"))?;
-            let engine = mac::Engine::open(
+            let mut engine = mac::Engine::open(
                 path,
                 layer,
                 from,
@@ -357,6 +359,10 @@ impl Native {
                 preferences.max_volume,
                 self.deinterlace.get(),
             )?;
+            engine.apply(Meaning::PitchCorrection(preferences.pitch_correction));
+            if let Some(device) = self.audio_device.borrow().as_ref() {
+                engine.apply(meaning("audio-device", device));
+            }
             engine.place(f64::from(self.scale.get()), self.geometry.get());
             engine.set_filters(self.filters.borrow().as_deref().unwrap_or_default());
             *self.engine.borrow_mut() = Some(engine);
@@ -497,6 +503,8 @@ impl Native {
     pub fn property(&self, name: &str, value: &str, picture: bool) -> bool {
         if name == "deinterlace" {
             self.deinterlace.set(value.trim() == "auto");
+        } else if name == "audio-device" {
+            *self.audio_device.borrow_mut() = Some(value.to_owned());
         }
         if !self.active() {
             return false;
@@ -1947,6 +1955,9 @@ pub(crate) mod mac {
                             .map_or_else(|| self.position(), |seek| seek.target);
                         self.seek_to(from + count as f64 * self.frame_seconds(), true, None);
                     } else {
+                        if count < 0 {
+                            self.ended = false;
+                        }
                         // SAFETY: the item is live.
                         unsafe {
                             let _: () = msg_send![self.item, stepByCount: count];
@@ -2288,9 +2299,10 @@ pub(crate) mod mac {
     impl Drop for Engine {
         fn drop(&mut self) {
             self.remove_subtitle_observer();
-            if self.deinterlacer.take().is_some() || self.software.is_some() {
+            if self.deinterlacer.is_some() || self.software.is_some() {
                 self.layer.set_overlay(std::ptr::null_mut());
             }
+            self.deinterlacer = None;
             // Its threads read the item's clock until they stop.
             self.software = None;
             autoreleasepool(|_| {

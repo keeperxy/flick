@@ -91,6 +91,9 @@ impl Flick {
         let Some(Source::Local(path)) = self.source().cloned() else {
             return;
         };
+        if !self.file_loaded && self.pending_resume > 0. {
+            fallback.position = self.pending_resume;
+        }
         let _ = self.drain_pending_bb_skip(&mut false);
         if self.pending_bb_skip.is_some() {
             fallback.position = self.confirmed_bb_snapshot().position;

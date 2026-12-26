@@ -284,6 +284,7 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
     // A seek's target and when it was taken, until the clock gets there:
     // until then the clock may still read the old position.
     let mut settling: Option<(f64, Instant)> = None;
+    let mut last_time = None::<f64>;
     let mut refilling = true;
     while !state.stop.load(Ordering::Acquire) {
         let taken = {
@@ -302,6 +303,7 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
             next = segment_at(&cuts, target);
             floor = target - frame;
             settling = Some((target, Instant::now()));
+            last_time = None;
             refilling = true;
             // Cleared and tagged together, so the showing thread never
             // sees the new seek's pictures under the old generation.
@@ -372,8 +374,10 @@ fn decode_until_stopped(path: &Path, item: &Item, frame: f64, state: &State) -> 
             let behind = {
                 let frames = state.frames.lock().unwrap_or_else(|e| e.into_inner());
                 frames.back().is_some_and(|last| last.time < now - 1.0)
-                    || frames.front().is_some_and(|first| first.time > now + 2.0)
+                    || last_time.is_some_and(|previous| previous > now + 2.0)
+                        && frames.front().is_some_and(|first| first.time > now + 2.0)
             };
+            last_time = Some(now);
             if behind {
                 tracing::debug!(now, "Flick's video decoder fell behind the clock");
                 // Its own restart, not a seek: the same generation.
