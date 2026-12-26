@@ -45,6 +45,14 @@ Found but not fixed here, because these styles are unchanged in this PR and fail
 - Windows dark with High contrast: 6.19:1.
 - Linear dark with High contrast: 6.27:1.
 
+### GPUI without the AVIF encoder on 2026-12-26
+
+The vendored GPUI now lists `image`'s default features without `avif`, which only writes AVIF. 24 crates leave the build, among them `rav1e` and `ravif`. On Tenderli they accounted for 45 s of 1,693 s of summed compile time in a cold test build, and 75 s in a release build of `ravif` alone.
+
+- **Tests on Linux** (Tenderli): `cargo test --locked --all-targets` passed 1,005 tests with 59 ignored. `cargo clippy --locked --all-targets -- -D warnings` passed.
+- `cargo tree --locked --workspace -e features -i image` still lists every other default format.
+- **Not run:** a macOS or Windows build, and the app itself.
+
 ### Raycast's type, shapes, and details in the macOS style, on 2026-12-21
 
 The user then asked for the rest of Raycast's stylistic choices that would improve the macOS style. The source was the same Raycast 2.18.1 bundle, mounted read-only and never run. These parts of it were read:
