@@ -2474,6 +2474,7 @@ mod tests {
     /// first fragment, so it must not get the file. Needs FFmpeg.
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "requires FFmpeg with libx264"]
     fn fragments_avfoundation_drops_are_caught() {
         use std::process::Command;
         let folder = tempfile::tempdir().unwrap();
