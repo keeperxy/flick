@@ -6,6 +6,13 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Formatting the fork's desktop sources on 2026-12-26
+
+All seven Native builds runs on the fork from 2026-11-29 to 2026-12-21 failed. Every desktop (Rust) job that got a runner stopped at `cargo fmt --all -- --check`, so none reached lint or tests. `cargo fmt --all` changed eight files and nothing else was edited.
+
+- **Checks on Linux** (Tenderli, Rust 1.99.0): `cargo fmt --all -- --check` and `cargo clippy --locked --all-targets -- -D warnings` passed.
+- **Not run:** a desktop build for macOS or Windows, and playback.
+
 ### Fork merge of upstream `50c2f0e17856` on 2026-12-20
 
 Merged the upstream Settings categories, search, dropdowns, and focus handling into fork revision `3f3b8d88ee3a`. General contains the fork's library folder management. Playback contains the fork's configurable autoplay countdown as a dropdown. Settings search finds the library controls and shows the countdown result when autoplay is enabled. The BufferButler bridge and Play Folder queue behavior carry forward from the fork.
