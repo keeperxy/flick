@@ -703,7 +703,7 @@ impl Fonts {
 /// A run of text in one style, laid out.
 struct Run {
     style: TextStyle,
-    glyphs: Vec<(u16, f32)>,
+    glyphs: Vec<(u16, f32, f32)>,
     width: f32,
 }
 
@@ -755,11 +755,25 @@ impl Painter<'_> {
                     let mut glyphs = Vec::new();
                     let mut width = 0.;
                     shaper.shape_with(|cluster| {
+                        let first = glyphs.len();
+                        let left = width;
                         for glyph in cluster.glyphs {
-                            glyphs.push((glyph.id, width + glyph.x));
+                            glyphs.push((glyph.id, width + glyph.x, glyph.y));
                             width += glyph.advance;
                         }
+                        // Swash emits logical clusters. Move clusters as units to
+                        // keep combining marks on their base glyphs.
+                        if style.flow == Flow::RightToLeft {
+                            for (_, x, _) in &mut glyphs[first..] {
+                                *x -= left + width;
+                            }
+                        }
                     });
+                    if style.flow == Flow::RightToLeft {
+                        for (_, x, _) in &mut glyphs {
+                            *x += width;
+                        }
+                    }
                     let metrics = font.metrics(&[]).scale(size);
                     let line = lines.last_mut().expect("a line");
                     line.ascent = line.ascent.max(metrics.ascent);
@@ -784,6 +798,11 @@ impl Painter<'_> {
                 Inline::Color(color) => text.color = *color,
                 Inline::Newline => lines.push(Line::default()),
                 Inline::Reset => text = style.text,
+            }
+        }
+        if style.flow == Flow::RightToLeft {
+            for line in &mut lines {
+                line.runs.reverse();
             }
         }
         lines
@@ -830,6 +849,7 @@ impl Painter<'_> {
                     f32::from(text_box.width) - line.width
                 }
                 Align::Start => 0.,
+                Align::End if style.flow == Flow::RightToLeft => 0.,
                 Align::Center => (f32::from(text_box.width) - line.width) / 2.,
                 Align::End => f32::from(text_box.width) - line.width,
             };
@@ -866,10 +886,11 @@ impl Painter<'_> {
             // Thin, medium, and thick, measured outside the glyph.
             2. * f32::from(run.style.outline_thickness.clamp(1, 3))
         });
-        for &(glyph, at) in &run.glyphs {
+        for &(glyph, at, rise) in &run.glyphs {
             let x = origin.0 + at;
-            let offset = Vector::new(x.fract(), origin.1.fract());
-            let (left, base) = (x.floor() as i32, origin.1.floor() as i32);
+            let y = origin.1 - rise;
+            let offset = Vector::new(x - x.floor(), y.floor() - y);
+            let (left, base) = (x.floor() as i32, y.floor() as i32);
             let passes = stroke
                 .map(|width| (Some(width), outline))
                 .into_iter()
@@ -948,7 +969,7 @@ pub struct Track {
     fonts: Fonts,
     /// Each dialog's start and end in title seconds.
     times: Vec<(f64, f64)>,
-    drawn: Mutex<HashMap<usize, Option<Arc<Picture>>>>,
+    drawn: Mutex<HashMap<(usize, bool), Option<Arc<Picture>>>>,
 }
 
 impl Track {
@@ -963,20 +984,19 @@ impl Track {
         if fonts.is_empty() {
             bail!("The disc has no fonts for its text subtitles");
         }
-        let times = stream
-            .dialogs
-            .iter()
-            .map(|dialog| {
-                let start = playlist
-                    .title_time(dialog.start, sync_item)
-                    .or_else(|| playlist.title_time(dialog.start, 0))
-                    .unwrap_or(f64::INFINITY);
-                let end = playlist
-                    .title_time(dialog.end, sync_item)
-                    .unwrap_or(start + (dialog.end - dialog.start) as f64 / 90_000.);
-                (start, end)
-            })
-            .collect();
+        let mut stream = stream;
+        let mut times = Vec::new();
+        stream.dialogs.retain(|dialog| {
+            let start = playlist
+                .title_time(dialog.start, sync_item)
+                .or_else(|| playlist.title_time(dialog.start, 0));
+            let Some(start) = start else { return false };
+            let end = playlist
+                .title_time(dialog.end, sync_item)
+                .unwrap_or(start + (dialog.end - dialog.start) as f64 / 90_000.);
+            times.push((start, end));
+            true
+        });
         Ok(Self {
             stream,
             fonts,
@@ -1006,14 +1026,14 @@ impl Track {
     pub fn picture(&self, position: f64, shown: bool) -> Option<Arc<Picture>> {
         let index = self.dialog_at(position, shown)?;
         let mut drawn = self.drawn.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(picture) = drawn.get(&index) {
+        if let Some(picture) = drawn.get(&(index, shown)) {
             return picture.clone();
         }
         let picture = self.draw(index, shown).map(Arc::new);
         if drawn.len() > 8 {
             drawn.clear();
         }
-        drawn.insert(index, picture.clone());
+        drawn.insert((index, shown), picture.clone());
         picture
     }
 
@@ -1340,7 +1360,9 @@ pub(crate) mod tests {
         content.extend(text("monde"));
         let stream = Stream::parse(
             &clip(&[
-                style_segment(2),
+                style_segment(4),
+                dialog_segment(1, 200, &text("before"), false),
+                dialog_segment(300, 500, &text("before"), false),
                 dialog_segment(90_000, 135_000, &text("Un"), true),
                 dialog_segment(180_000, 270_000, &content, false),
             ]),
@@ -1366,6 +1388,28 @@ pub(crate) mod tests {
         // Off: only the forced dialog.
         assert_eq!(track.dialog_at(0.2, false), Some(0));
         assert_eq!(track.dialog_at(1.5, false), None);
+        let forced = track.picture(0.2, false).unwrap();
+        let visible = track.picture(0.2, true).unwrap();
+        assert!(!Arc::ptr_eq(&forced, &visible));
+        let mut painter = Painter {
+            fonts: &track.fonts,
+            colors: [[0; 4]; 256],
+            shape: ShapeContext::new(),
+            scale: ScaleContext::new(),
+        };
+        let mut rtl = track.stream.regions[0];
+        rtl.flow = Flow::RightToLeft;
+        let lines = painter.layout(
+            &rtl,
+            &[
+                Inline::Text("אב".into()),
+                Inline::Color(3),
+                Inline::Text("גד".into()),
+            ],
+        );
+        assert_eq!(lines[0].runs[0].style.color, 3);
+        let glyphs = &lines[0].runs[0].glyphs;
+        assert!(glyphs[0].1 > glyphs[1].1);
 
         let picture = track.picture(1.5, true).expect("a picture");
         assert!(

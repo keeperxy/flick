@@ -185,6 +185,7 @@ struct Found {
 }
 
 struct AudioScan {
+    end: u64,
     stream: u16,
     kind: Kind,
     /// PES starts: offset, epoch, unwrapped PTS.
@@ -244,6 +245,7 @@ impl Scan {
                     Some(index) => index,
                     None => {
                         self.audio.push(AudioScan {
+                            end: 0,
                             stream: pes.stream,
                             kind,
                             pes: Vec::new(),
@@ -253,6 +255,7 @@ impl Scan {
                     }
                 };
                 let scan = &mut self.audio[index];
+                scan.end = offset + 1;
                 if let Some((epoch, pts)) = stamp {
                     scan.pes.push((offset, epoch, pts));
                 }
@@ -274,10 +277,23 @@ impl Scan {
     fn split(&mut self, ended: bool) -> Result<()> {
         let joined = std::mem::take(&mut self.joined);
         let mut frames = mpeg2::frames(&joined.data);
-        let keep = if ended {
+        // Keep the open GOP together. Its leading B pictures sort before
+        // the I picture in presentation order and may not have their own PTS.
+        let keep = if ended || frames.is_empty() {
             None
         } else {
-            frames.pop().map(|frame| frame.start)
+            let index = frames
+                .iter()
+                .rposition(|frame| frame.picture.gop.is_some())
+                .filter(|&i| joined.data.len() - frames[i].start < BATCH)
+                .unwrap_or(frames.len() - 1);
+            let at = frames[index].start;
+            frames.truncate(index);
+            if frames.is_empty() {
+                self.joined = joined;
+                return Ok(());
+            }
+            Some(at)
         };
         // Frames take the time of the packet their picture starts in.
         let times: Vec<(usize, Option<i64>)> = joined
@@ -301,7 +317,11 @@ impl Scan {
             .and_then(|sequence| sequence.frame_ns)
             .context("Missing MPEG-2 sequence header")?;
         let mark = |at: usize| joined.marks.partition_point(|m| m.0 <= at) - 1;
-        mpeg2::fill_times(&mut frames, i64::try_from(frame_ns)? * CLOCK / NS);
+        mpeg2::fill_times(
+            &mut frames,
+            i64::try_from(frame_ns)? * CLOCK / NS,
+            self.sequence.as_ref().is_some_and(|s| s.progressive),
+        );
         for frame in &frames {
             // A packet's epoch; an untimed packet's is the last timed one's.
             let Some(epoch) = joined.marks[..=mark(frame.start)]
@@ -326,11 +346,10 @@ impl Scan {
         }
         if let Some(keep) = keep {
             let first = mark(keep);
-            let shift = joined.marks[first].0;
-            self.joined.data = joined.data[shift..].to_vec();
+            self.joined.data = joined.data[keep..].to_vec();
             self.joined.marks = joined.marks[first..]
                 .iter()
-                .map(|&(at, offset, stamp)| (at - shift, offset, stamp))
+                .map(|&(at, offset, stamp)| (at.saturating_sub(keep), offset, stamp))
                 .collect();
             // A packet whose time went to a frame already split off.
             if frames
@@ -399,16 +418,25 @@ impl Scan {
             let time = cuts[index].time;
             let mut start = cuts[index].start;
             let mut ends = Vec::with_capacity(audio_pes.len());
-            for pes in &audio_pes {
+            for (scan, pes) in self.audio.iter().zip(&audio_pes) {
+                if index > 0
+                    && scan.end <= cuts[index - 1].video
+                    && pes
+                        .last()
+                        .is_none_or(|&(_, pts)| pts < cuts[index - 1].time)
+                {
+                    ends.push(0);
+                    continue;
+                }
                 if index > 0
                     && let Some(&(offset, _)) = pes.iter().rev().find(|(_, t)| *t <= time)
                 {
                     start = start.min(offset);
                 }
-                ends.push(next.map_or(u64::MAX, |next| {
+                ends.push(next.map_or(scan.end, |next| {
                     pes.iter()
                         .find(|(_, t)| *t >= next)
-                        .map_or(u64::MAX, |(offset, _)| *offset)
+                        .map_or(scan.end, |(offset, _)| *offset)
                 }));
             }
             cuts[index].start = start;
@@ -487,6 +515,7 @@ impl Scan {
                 audio: self.audio.iter().map(|scan| scan.stream).collect(),
                 timing,
                 frame_ns: ticks_ns(frame),
+                progressive: sequence.progressive,
                 cuts,
                 times,
             },
@@ -554,6 +583,7 @@ pub struct Ps {
     audio: Vec<u16>,
     timing: Arc<Timing>,
     frame_ns: i64,
+    progressive: bool,
     cuts: Vec<Cut>,
     times: Vec<i64>,
 }
@@ -600,6 +630,10 @@ impl Demux for Ps {
             .get(number + 1)
             .map_or(u64::MAX, |next| next.video);
         let audio_end = audio.map_or(0, |audio| cut.audio_end[audio]);
+        let audio = audio.filter(|_| audio_end > 0);
+        if !with_video && audio.is_none() {
+            return Ok(Read::default());
+        }
         let audio_stream = audio.map_or(u16::MAX, |audio| self.audio[audio]);
         let (video_stream, first_video) = (self.video, cut.video);
         let timing = self.timing.clone();
@@ -616,6 +650,12 @@ impl Demux for Ps {
         let (mut video_done, mut audio_done) = (!with_video, audio.is_none());
         let mut bytes = 0usize;
         packets(&mut self.file, from, |offset, packet| {
+            if !audio_done && offset >= audio_end {
+                audio_done = true;
+                if video_done {
+                    return Ok(false);
+                }
+            }
             let Some(pes) = pes(packet) else {
                 return Ok(true);
             };
@@ -630,10 +670,6 @@ impl Demux for Ps {
                 bytes += pes.payload.len();
                 video.push(unit(&timing, offset, &pes));
             } else if pes.stream == audio_stream && !audio_done {
-                if offset >= audio_end {
-                    audio_done = true;
-                    return Ok(!video_done);
-                }
                 read.audio.push(unit(&timing, offset, &pes));
             }
             ensure!(bytes < 512 << 20, "Program stream segment is too large");
@@ -652,7 +688,7 @@ impl Demux for Ps {
                     (unit.data, pts)
                 })
                 .collect();
-            read.video = mpeg2::units(packets, stop, self.frame_ns);
+            read.video = mpeg2::units(packets, stop, self.frame_ns, self.progressive);
         }
         Ok(read)
     }
@@ -776,6 +812,25 @@ mod tests {
             out.extend(ts_pes(0xc0, Some(pts), &frame));
         }
         out
+    }
+
+    #[test]
+    fn scan_keeps_b_pictures_with_their_timed_i_picture() {
+        let mut scan = Scan::default();
+        let mut data = sequence_header(720, 576, 3, 3, false, None);
+        data.extend(gop(false));
+        data.extend(picture_unit(1, 2, 3, false));
+        let second = data.len();
+        data.extend(picture_unit(3, 0, 3, false));
+        scan.joined.marks = vec![(0, 0, Some((0, 90_000))), (second, 500, None)];
+        scan.joined.data = data;
+        scan.split(false).unwrap();
+        scan.joined.data.extend(picture_unit(3, 1, 3, false));
+        scan.split(true).unwrap();
+        assert_eq!(
+            scan.frames.iter().map(|f| f.pts).collect::<Vec<_>>(),
+            [90_000, 82_800, 86_400]
+        );
     }
 
     #[test]

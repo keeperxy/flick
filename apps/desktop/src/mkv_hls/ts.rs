@@ -559,6 +559,7 @@ struct Key {
 }
 
 struct AudioScan {
+    end: u64,
     pid: u16,
     core: Core,
     /// PES starts: offset, epoch, unwrapped PTS.
@@ -689,6 +690,7 @@ impl Scan {
             self.roles.insert(es.pid, Role::Audio(self.audio.len()));
             let truehd = es.core;
             let scan = |core| AudioScan {
+                end: 0,
                 pid: es.pid,
                 core,
                 pes: Vec::new(),
@@ -867,7 +869,9 @@ impl Scan {
     }
 
     fn audio_packet(&mut self, mut index: usize, offset: u64, packet: &Packet<'_>) {
+        self.audio[index].end = offset + 1;
         if self.audio[index].core != Core::All {
+            self.audio[index + 1].end = offset + 1;
             // The TrueHD stream or the AC-3 one beside it on the same PID.
             if packet.start {
                 self.audio[index].collecting = false;
@@ -958,7 +962,16 @@ impl Scan {
             let time = cuts[index].time;
             let mut start = cuts[index].start;
             let mut ends = Vec::with_capacity(audio_pes.len());
-            for pes in &audio_pes {
+            for (scan, pes) in self.audio.iter().zip(&audio_pes) {
+                if index > 0
+                    && scan.end <= cuts[index - 1].video
+                    && pes
+                        .last()
+                        .is_none_or(|&(_, pts)| pts < cuts[index - 1].time)
+                {
+                    ends.push(0);
+                    continue;
+                }
                 // The last PES starting at or before the cut holds its
                 // first frame.
                 if index > 0
@@ -966,10 +979,10 @@ impl Scan {
                 {
                     start = start.min(offset);
                 }
-                ends.push(next.map_or(u64::MAX, |next| {
+                ends.push(next.map_or(scan.end, |next| {
                     pes.iter()
                         .find(|(_, t)| *t >= next)
-                        .map_or(u64::MAX, |(offset, _)| *offset)
+                        .map_or(scan.end, |(offset, _)| *offset)
                 }));
             }
             cuts[index].start = start;
@@ -1112,6 +1125,7 @@ impl Scan {
                 geometry,
                 codec,
                 frame_ns: ticks_ns(frame.max(1)),
+                progressive: video.sequence.as_ref().is_some_and(|s| s.progressive),
                 pairing,
                 video: video_pid,
                 audio: self
@@ -1234,6 +1248,7 @@ pub struct Ts {
     codec: VideoCodec,
     /// A frame's duration in ns, for MPEG-2 pictures without a time.
     frame_ns: i64,
+    progressive: bool,
     /// H.264 picture order fields when frames are coded as two fields,
     /// which units pair.
     pairing: Option<nal::Order>,
@@ -1292,6 +1307,10 @@ impl Demux for Ts {
                 .map_or(u64::MAX, |next| next.video),
         );
         let audio_end = audio.map_or(0, |audio| cut.audio_end[audio]);
+        let audio = audio.filter(|_| audio_end > 0);
+        if !with_video && audio.is_none() {
+            return Ok(Read::default());
+        }
         let (audio_pid, core) = audio.map_or((u16::MAX, Core::All), |audio| self.audio[audio]);
         let video_pid = self.video;
         let mpeg2 = self.codec == VideoCodec::Mpeg2;
@@ -1321,6 +1340,16 @@ impl Demux for Ts {
             })
         };
         packets(&mut self.file, self.geometry, from, |offset, raw| {
+            // A PID can disappear without sending another PES start.
+            if !audio_done && offset >= audio_end {
+                if let Some(unit) = finish(sound.take(), audio_pid, false) {
+                    read.audio.push(unit);
+                }
+                audio_done = true;
+                if video_done {
+                    return Ok(false);
+                }
+            }
             let Some(packet) = parse(raw) else {
                 return Ok(true);
             };
@@ -1396,7 +1425,7 @@ impl Demux for Ts {
                     (unit.data, pts)
                 })
                 .collect();
-            read.video = mpeg2::units(packets, stop, self.frame_ns);
+            read.video = mpeg2::units(packets, stop, self.frame_ns, self.progressive);
             return Ok(read);
         };
         // The cut's PES is its keyframe; others are found by the core.
@@ -1985,6 +2014,26 @@ pub(super) mod tests {
             picture_kind(Codec::H264, &[0, 0, 0, 1, 9], false, &mut sets),
             None
         );
+    }
+
+    #[test]
+    fn ended_audio_does_not_drag_later_segments_back() {
+        let mut stream = Vec::new();
+        tables(&mut stream, &basic_streams());
+        media(&mut stream, 900_000, 30, &mut [0; 2]);
+        let mut later = Vec::new();
+        media(&mut later, 990_000, 270, &mut [0; 2]);
+        for packet in later.chunks_exact(188) {
+            if parse(packet).is_some_and(|p| p.pid == VIDEO) {
+                stream.extend_from_slice(packet);
+            }
+        }
+        let (_folder, path) = write("ended-audio.ts", &stream);
+        let (mut ts, _) = Ts::open(&path).unwrap();
+        assert_eq!(ts.cuts[2].start, ts.cuts[2].video);
+        assert_eq!(ts.cuts[2].audio_end, [0]);
+        assert!(ts.read(2, false, Some(0)).unwrap().audio.is_empty());
+        assert!(!ts.read(0, true, Some(0)).unwrap().audio.is_empty());
     }
 
     #[test]

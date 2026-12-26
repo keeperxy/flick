@@ -194,6 +194,25 @@ pub struct Flv {
     base: i64,
 }
 
+// FLV timestamps are rounded to milliseconds. Average adjacent intervals near
+// the median so single-frame jitter and gaps do not set the playback rate.
+fn frame_duration(times: impl Iterator<Item = i64>) -> i64 {
+    let mut previous = None;
+    let mut gaps: Vec<_> = times
+        .filter_map(|time| {
+            let gap = time - previous.replace(time)?;
+            (gap > 0).then_some(gap)
+        })
+        .collect();
+    if gaps.is_empty() {
+        return 33 * MS;
+    }
+    let middle = gaps.len() / 2;
+    let median = *gaps.select_nth_unstable(middle).1;
+    gaps.retain(|gap| (gap - median).abs() <= (median / 4).max(1));
+    gaps.iter().sum::<i64>() * MS / gaps.len() as i64
+}
+
 impl Flv {
     pub fn open(path: &Path) -> Result<(Self, Description)> {
         let file = File::open(path)?;
@@ -311,14 +330,8 @@ impl Flv {
             .filter(|&index| tags[index].kind == Kind::Video)
             .collect();
         let end = tags.iter().map(|tag| tag.time).max().unwrap_or(base);
-        let mut frame_ms = video_tags
-            .windows(2)
-            .map(|pair| tags[pair[1]].time - tags[pair[0]].time)
-            .filter(|gap| *gap > 0)
-            .min()
-            .unwrap_or(33);
-        frame_ms = frame_ms.max(1);
-        let duration = (end - base + frame_ms) * MS;
+        let frame_ns = frame_duration(video_tags.iter().map(|&index| tags[index].time));
+        let duration = (end - base) * MS + frame_ns;
         let mut cut_tags = Vec::new();
         let mut times = Vec::new();
         let mut file = file;
@@ -360,7 +373,7 @@ impl Flv {
                 },
                 sets,
                 annexb: false,
-                frame_ns: Some(frame_ms as u64 * MS as u64),
+                frame_ns: Some(frame_ns as u64),
                 sequence: None,
                 fields: None,
             },
@@ -486,6 +499,18 @@ impl Demux for Flv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_frame_times_keep_fractional_rates() {
+        assert_eq!(
+            frame_duration([0, 42, 83, 125, 167].into_iter()),
+            41_750_000
+        );
+        assert_eq!(
+            frame_duration([0, 33, 67, 100, 101, 2500].into_iter()),
+            100_000_000 / 3
+        );
+    }
 
     #[test]
     fn legacy_and_enhanced_video_tags() {

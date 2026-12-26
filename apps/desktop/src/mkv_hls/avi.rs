@@ -268,6 +268,7 @@ impl Avi {
             let id = fourcc(&header, 0);
             let len = u64::from(u32_at(&header, 4));
             if id == *b"LIST" {
+                ensure!(len >= 4, "AVI LIST is missing its type");
                 file.read_exact(&mut header[8..])?;
                 match &fourcc(&header, 8) {
                     b"hdrl" if streams.is_empty() => {
@@ -902,6 +903,19 @@ mod tests {
             body.extend(chunk(b"idx1", &idx1));
         }
         chunk(b"RIFF", &body)
+    }
+
+    #[test]
+    fn rejects_a_list_shorter_than_its_type() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("short.avi");
+        for size in 0u32..4 {
+            let mut data = avi(false);
+            assert_eq!(&data[12..16], b"LIST");
+            data[16..20].copy_from_slice(&size.to_le_bytes());
+            std::fs::write(&path, data).unwrap();
+            assert!(Avi::open(&path).is_err());
+        }
     }
 
     #[test]

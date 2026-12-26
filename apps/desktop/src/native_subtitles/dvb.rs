@@ -399,8 +399,9 @@ impl Decoder {
                 .cloned()
                 .collect();
             for place in places {
-                draw(region, top, place.x, place.y)?;
-                draw(region, bottom, place.x, place.y + 1)?;
+                let non_modifying = body[2] & 2 != 0;
+                draw(region, top, place.x, place.y, non_modifying)?;
+                draw(region, bottom, place.x, place.y + 1, non_modifying)?;
             }
         }
         Ok(())
@@ -478,7 +479,13 @@ impl Bits<'_> {
 
 /// Decodes one field's pixel-data sub-blocks into a region, every other
 /// line from `y`.
-fn draw(region: &mut Region, data: &[u8], x0: usize, mut y: usize) -> Result<()> {
+fn draw(
+    region: &mut Region,
+    data: &[u8],
+    x0: usize,
+    mut y: usize,
+    non_modifying: bool,
+) -> Result<()> {
     let mut map2to4 = [0x0, 0x7, 0x8, 0xf];
     let mut map2to8 = [0x00, 0x77, 0x88, 0xff];
     let mut map4to8: [u8; 16] = std::array::from_fn(|i| (i as u8) * 0x11);
@@ -494,7 +501,7 @@ fn draw(region: &mut Region, data: &[u8], x0: usize, mut y: usize) -> Result<()>
                 (from, to) if from > to => code >> (from - to),
                 _ => code,
             };
-            if y < region.height {
+            if y < region.height && !(non_modifying && code == 1) {
                 let row = y * region.width;
                 for column in x..(x + run).min(region.width) {
                     region.pixels[row + column] = value;
@@ -717,7 +724,10 @@ mod tests {
         };
         // 2-bit: code 3 once, run of 5 × code 1 (switch 1: run 3-10), end.
         // 11 | 00 1 010 01 | 00 0 0 00 → bytes.
-        draw(&mut region, &[0x10, 0b1100_1010, 0b0100_0000, 0x00], 0, 0).unwrap();
+        let data = [0x10, 0b1100_1010, 0b0100_0000, 0x00];
+        draw(&mut region, &data, 0, 0, true).unwrap();
+        assert_eq!(&region.pixels[..7], &[0xff, 0, 0, 0, 0, 0, 0]);
+        draw(&mut region, &data, 0, 0, false).unwrap();
         assert_eq!(
             &region.pixels[..7],
             &[0xff, 0x77, 0x77, 0x77, 0x77, 0x77, 0]
@@ -728,6 +738,7 @@ mod tests {
             &[0x12, 0x00, 0x80 | 30, 0x42, 0x00, 0x00],
             6,
             0,
+            false,
         )
         .unwrap();
         assert_eq!(region.pixels[6], 0x42);

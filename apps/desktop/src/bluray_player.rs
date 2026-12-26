@@ -99,6 +99,7 @@ pub struct Playback {
     presentation: Option<Presentation>,
     /// The segment and stream choice last applied to libmpv's tracks.
     streams: Option<(u64, u64)>,
+    external_subtitle: bool,
 }
 
 impl Playback {
@@ -112,6 +113,7 @@ impl Playback {
             text: Overlay::new(TEXT_OVERLAY),
             presentation: None,
             streams: None,
+            external_subtitle: false,
         }
     }
 
@@ -132,7 +134,7 @@ impl Playback {
             tracing::debug!(pid, "The disc's audio stream is not in the segment");
         }
         let subtitle = streams.subtitle.map(i64::from);
-        if !select_source(player, &tracks, "sub", subtitle) {
+        if !self.external_subtitle && !select_source(player, &tracks, "sub", subtitle) {
             select_source(player, &tracks, "sub", None);
         }
         self.streams = Some((segment, streams.generation));
@@ -142,7 +144,10 @@ impl Playback {
     /// commands see the same choice, as VLC does. Returns the value for
     /// libmpv: a text subtitle stream is Flick's to draw, so libmpv shows
     /// no subtitle track for it.
-    pub fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+    pub fn choose_track(&mut self, player: &Player, name: &str, value: &str) -> String {
+        if name == "sid" {
+            self.external_subtitle = false;
+        }
         if let Some(number) = text_track(value) {
             if name == "sid" {
                 self.disc.command(bluray_nav::Command::TextSubtitle(number));
@@ -153,7 +158,21 @@ impl Playback {
             ("sid", "no") => Some(bluray_nav::Command::Subtitle(None)),
             ("aid" | "sid", _) => {
                 let kind = if name == "aid" { "audio" } else { "sub" };
-                source_of(&tracks(player), kind, value)
+                let tracks = tracks(player);
+                if name == "sid"
+                    && let Ok(id) = value.parse::<i64>()
+                    && tracks.iter().any(|track| {
+                        track["type"] == "sub"
+                            && track["id"].as_i64() == Some(id)
+                            && track["external"] == true
+                    })
+                {
+                    self.external_subtitle = true;
+                    self.text.clear(player);
+                    self.disc.command(bluray_nav::Command::Subtitle(None));
+                    return value.to_owned();
+                }
+                source_of(&tracks, kind, value)
                     .and_then(|pid| u16::try_from(pid).ok())
                     .map(|pid| match name {
                         "aid" => bluray_nav::Command::Audio(pid),
@@ -205,7 +224,9 @@ impl Playback {
         } else {
             None
         };
-        self.text.update(player, presentation.text.clone(), osd);
+        if !self.external_subtitle {
+            self.text.update(player, presentation.text.clone(), osd);
+        }
         self.overlays
             .update(player, presentation.picture.clone(), osd);
         let view = View {
@@ -258,7 +279,8 @@ impl Playback {
                         }],
                     ),
                     language: language.clone(),
-                    selected: streams.text
+                    selected: !self.external_subtitle
+                        && streams.text
                         && streams.subtitles_on
                         && streams.subtitle_number == *number,
                     codec: Some("hdmv_text_subtitle".into()),

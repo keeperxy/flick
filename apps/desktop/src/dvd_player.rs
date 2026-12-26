@@ -60,6 +60,7 @@ pub struct Playback {
     protocol: Arc<Protocol>,
     segment: Option<u64>,
     audio: Option<i32>,
+    audio_off: bool,
     overlays: Overlay,
     presentation: Option<Presentation>,
 }
@@ -72,6 +73,7 @@ impl Playback {
             protocol,
             segment: None,
             audio: None,
+            audio_off: false,
             overlays: Overlay::default(),
             presentation: None,
         }
@@ -105,7 +107,15 @@ impl Playback {
         let presentation = self
             .disc
             .present(segment, snapshot.position, snapshot.eof)?;
-        if let Some(physical) = presentation
+        if self.audio_off {
+            if snapshot
+                .tracks
+                .iter()
+                .any(|t| t.kind == "audio" && t.selected)
+            {
+                let _ = player.set_property("aid", "no");
+            }
+        } else if let Some(physical) = presentation
             .audio
             .filter(|&physical| Some(physical) != self.audio)
             && let Some(id) = dvd_audio_track(player, physical)
@@ -136,7 +146,7 @@ impl Playback {
     /// Tells the disc about a track the viewer chose in Flick's menu.
     /// Returns the value to give libmpv: a subpicture stream is Flick's to
     /// draw, so libmpv shows no subtitle track for it.
-    pub fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+    pub fn choose_track(&mut self, player: &Player, name: &str, value: &str) -> String {
         let title = self
             .presentation
             .as_ref()
@@ -144,6 +154,7 @@ impl Playback {
         let subpicture = subpicture_track(value);
         match name {
             "aid" => {
+                self.audio_off = value == "no";
                 if let Some(source) = source_of(&tracks(player), "audio", value) {
                     self.disc
                         .command(dvd_nav::Command::Audio((source & 7) as u8), title);

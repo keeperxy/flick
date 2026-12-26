@@ -201,8 +201,17 @@ impl Picture {
     }
 
     /// Fields the picture shows, for a frame or the first of two fields.
-    fn fields(self) -> i64 {
-        if self.repeat_first_field { 3 } else { 2 }
+    fn fields(self, progressive_sequence: bool) -> i64 {
+        match (
+            self.repeat_first_field,
+            progressive_sequence,
+            self.top_field_first,
+        ) {
+            (false, _, _) => 2,
+            (true, false, _) => 3,
+            (true, true, false) => 4,
+            (true, true, true) => 6,
+        }
     }
 }
 
@@ -339,9 +348,9 @@ pub fn stamp(frames: &mut [Frame], packets: &[(usize, Option<i64>)]) {
 
 /// Times frames that have none from the others in their group of
 /// pictures: in presentation order (temporal reference), each frame shows
-/// two fields, or three with `repeat_first_field`. A group with no timed
+/// two fields, plus any repeated fields or frames. A group with no timed
 /// frame follows the one before. Frames still untimed are dropped.
-pub fn fill_times(frames: &mut Vec<Frame>, frame_ns: i64) {
+pub fn fill_times(frames: &mut Vec<Frame>, frame_ns: i64, progressive_sequence: bool) {
     let field_ns = frame_ns / 2;
     let mut start = 0;
     // The previous group's first presentation time and its fields.
@@ -359,7 +368,7 @@ pub fn fill_times(frames: &mut Vec<Frame>, frame_ns: i64) {
         let mut fields = 0;
         for &index in &order {
             before[index] = fields;
-            fields += group[index].picture.fields();
+            fields += group[index].picture.fields(progressive_sequence);
         }
         let base = group
             .iter()
@@ -385,6 +394,7 @@ pub fn units(
     packets: Vec<(Vec<u8>, Option<i64>)>,
     stop: Option<usize>,
     frame_ns: i64,
+    progressive_sequence: bool,
 ) -> Vec<Unit> {
     let mut data = Vec::with_capacity(packets.iter().map(|(data, _)| data.len()).sum());
     let mut marks = Vec::with_capacity(packets.len());
@@ -397,7 +407,7 @@ pub fn units(
     if let Some(stop) = stop {
         frames.retain(|frame| frame.start < stop);
     }
-    fill_times(&mut frames, frame_ns);
+    fill_times(&mut frames, frame_ns, progressive_sequence);
     frames
         .into_iter()
         .map(|frame| Unit {
@@ -646,6 +656,19 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn progressive_sequences_repeat_whole_frames() {
+        let mut picture = Picture {
+            repeat_first_field: true,
+            structure: 3,
+            ..Picture::default()
+        };
+        assert_eq!(picture.fields(false), 3);
+        assert_eq!(picture.fields(true), 4);
+        picture.top_field_first = true;
+        assert_eq!(picture.fields(true), 6);
+    }
+
+    #[test]
     fn missing_times_follow_the_temporal_reference_and_repeated_fields() {
         let (data, starts) = open_gop();
         // Only the I frame's packet has a time; the B frames' packet has
@@ -659,7 +682,7 @@ pub(super) mod tests {
         stamp(&mut split, &packets);
         assert_eq!(split[0].pts, Some(1_000_000_000));
         assert!(split[1..].iter().all(|frame| frame.pts.is_none()));
-        fill_times(&mut split, 40_000_000);
+        fill_times(&mut split, 40_000_000, false);
         let times: Vec<_> = split.iter().map(|frame| frame.pts.unwrap()).collect();
         // The I frame is third in presentation order.
         assert_eq!(
@@ -675,7 +698,7 @@ pub(super) mod tests {
         }
         let mut split = frames(&film);
         split[0].pts = Some(0);
-        fill_times(&mut split, 40_000_000);
+        fill_times(&mut split, 40_000_000, false);
         let times: Vec<_> = split.iter().map(|frame| frame.pts.unwrap()).collect();
         assert_eq!(times, [0, 160_000_000, 60_000_000, 100_000_000]);
     }
@@ -688,7 +711,7 @@ pub(super) mod tests {
             (data[starts[1]..starts[3]].to_vec(), Some(920_000_000)),
             (data[starts[3]..].to_vec(), Some(1_040_000_000)),
         ];
-        let units = units(packets, Some(starts[3]), 40_000_000);
+        let units = units(packets, Some(starts[3]), 40_000_000, false);
         assert_eq!(units.len(), 3);
         assert!(units[0].key && !units[1].key);
         assert_eq!(units[1].stamp, Stamp::Frame(920_000_000));

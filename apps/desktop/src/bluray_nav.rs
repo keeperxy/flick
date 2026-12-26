@@ -1855,8 +1855,9 @@ impl Worker {
                 .segment
                 .as_ref()
                 .is_some_and(|s| s.boundary == Boundary::Reading && !s.discarded && !s.pressed);
-            if must_drain {
-                self.drain(Boundary::Split, None);
+            if must_drain && !self.drain(Boundary::Split, None) {
+                // Input changed the disc position while these bytes were waiting.
+                return;
             }
         }
         let mut state = self.shared.lock();

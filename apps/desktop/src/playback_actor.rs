@@ -1341,7 +1341,7 @@ fn run(
                             player.refresh_position(),
                         );
                     }
-                    let value = match &disc {
+                    let value = match &mut disc {
                         Some(disc) => disc.choose_track(&player, &name, &value),
                         None => value,
                     };
@@ -1753,7 +1753,7 @@ impl Disc {
 
     /// Passes a track the viewer chose to the disc. Returns the value for
     /// libmpv's property.
-    fn choose_track(&self, player: &Player, name: &str, value: &str) -> String {
+    fn choose_track(&mut self, player: &Player, name: &str, value: &str) -> String {
         match self {
             Self::Dvd(dvd) => dvd.choose_track(player, name, value),
             Self::Bluray(bluray) => bluray.choose_track(player, name, value),
