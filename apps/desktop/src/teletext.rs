@@ -257,7 +257,7 @@ fn pmt_services(section: &[u8]) -> Vec<(u16, String)> {
         let es_end = (at + 5 + es_length).min(end);
         while descriptor + 2 <= es_end {
             let (tag, size) = (section[descriptor], usize::from(section[descriptor + 1]));
-            if tag == 0x56 && size >= 5 {
+            if tag == 0x56 && size >= 5 && descriptor + 2 + size <= es_end {
                 let language = String::from_utf8_lossy(&section[descriptor + 2..descriptor + 5])
                     .to_lowercase();
                 services.push((pid, language));
@@ -337,6 +337,8 @@ struct Scan {
     pages: Vec<Page>,
     /// PMT PIDs from the PAT.
     pmts: Vec<u16>,
+    sections: HashMap<u16, crate::transport::Section>,
+    last: f64,
     /// Teletext PES being assembled, by PID.
     pes: HashMap<u16, Vec<u8>>,
     /// The earliest PTS in the file, which libmpv counts from.
@@ -370,7 +372,7 @@ impl Scan {
     }
 
     fn packet(&mut self, packet: &[u8]) {
-        if packet[0] != 0x47 {
+        if packet.len() != 188 || packet[0] != 0x47 || packet[1] & 0x80 != 0 {
             return;
         }
         let pid = (u16::from(packet[1] & 0x1F) << 8) | u16::from(packet[2]);
@@ -384,24 +386,25 @@ impl Scan {
             return;
         }
         let payload = &packet[offset..];
-        if pid == 0 && start {
-            let section = &payload[1 + usize::from(payload[0])..];
-            if section.len() >= 8 {
-                let length = (usize::from(section[1] & 0x0F) << 8) | usize::from(section[2]);
-                let end = (3 + length).saturating_sub(4).min(section.len());
-                for entry in section[8..end].as_chunks::<4>().0 {
-                    let program = (u16::from(entry[0]) << 8) | u16::from(entry[1]);
-                    let pmt = (u16::from(entry[2] & 0x1F) << 8) | u16::from(entry[3]);
-                    if program != 0 && !self.pmts.contains(&pmt) {
-                        self.pmts.push(pmt);
+        if pid == 0 || self.pmts.contains(&pid) {
+            for data in self.sections.entry(pid).or_default().push(start, payload) {
+                let section = data.as_slice();
+                if pid == 0 {
+                    if section.len() < 12 || section[0] != 0 {
+                        continue;
                     }
+                    for entry in section[8..section.len() - 4].as_chunks::<4>().0 {
+                        let program = u16::from_be_bytes([entry[0], entry[1]]);
+                        let pmt = (u16::from(entry[2] & 0x1F) << 8) | u16::from(entry[3]);
+                        if program != 0 && !self.pmts.contains(&pmt) {
+                            self.pmts.push(pmt);
+                        }
+                    }
+                    continue;
                 }
-            }
-            return;
-        }
-        if self.pmts.contains(&pid) && start {
-            let pointer = usize::from(payload[0]);
-            if let Some(section) = payload.get(1 + pointer..) {
+                if section[0] != 2 {
+                    continue;
+                }
                 for page in pmt_pages(section) {
                     if !self.pages.contains(&page) {
                         self.pages.push(page);
@@ -418,7 +421,13 @@ impl Scan {
         }
         // Any PES start gives a time, for the file's start.
         if start && let Some(pts) = pes_pts(payload) {
-            self.base = Some(self.base.map_or(pts, |base| base.min(pts)));
+            if self
+                .base
+                .is_none_or(|base| pts < base && base - pts < 1 << 32)
+            {
+                self.base = Some(pts);
+            }
+            self.last = self.last.max(self.seconds(pts));
         }
         if !self.pages.iter().any(|page| page.pid == pid) && self.browse != Some(pid) {
             return;
@@ -429,7 +438,9 @@ impl Scan {
             }
             self.pes.insert(pid, payload.to_vec());
         } else if let Some(pes) = self.pes.get_mut(&pid) {
-            pes.extend_from_slice(payload);
+            if pes.len() < 65536 {
+                pes.extend_from_slice(payload);
+            }
         }
     }
 
@@ -438,7 +449,9 @@ impl Scan {
             return;
         };
         let time = self.seconds(pts);
-        let data = &pes[9 + usize::from(pes[8])..];
+        let Some(data) = pes.get(9 + usize::from(pes[8])..) else {
+            return;
+        };
         if data.is_empty() || !(0x10..=0x1F).contains(&data[0]) {
             return;
         }
@@ -603,6 +616,8 @@ fn scan_reader(mut reader: impl Read) -> Result<Scanned> {
     let mut scan = Scan {
         pages: Vec::new(),
         pmts: Vec::new(),
+        sections: HashMap::new(),
+        last: 0.,
         pes: HashMap::new(),
         base: None,
         current: HashMap::new(),
@@ -614,24 +629,33 @@ fn scan_reader(mut reader: impl Read) -> Result<Scanned> {
         browse_since: HashMap::new(),
         pages_seen: Pages::default(),
     };
-    let mut packet = [0u8; 188];
+    let mut head = Vec::new();
+    reader.by_ref().take(1 << 20).read_to_end(&mut head)?;
+    let Ok(layout) = crate::transport::geometry(&head) else {
+        return Ok(Scanned::default());
+    };
+    let stream = head[layout.start as usize..].chain(reader);
     let mut scanned = 0u64;
-    loop {
-        match reader.read_exact(&mut packet) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(error) => return Err(error).context("Read the recording"),
-        }
+    crate::transport::packets_from(stream, layout, layout.start, |_, packet| {
+        scan.packet(packet);
         scanned += 1;
-        // A file with no teletext subtitles is known from its first tables.
-        if scanned == 50_000 && scan.pages.is_empty() && scan.browse.is_none() {
-            return Ok(Scanned::default());
-        }
-        scan.packet(&packet);
-    }
+        Ok(scanned < 50_000 || !scan.pages.is_empty() || scan.browse.is_some())
+    })?;
     let pending: Vec<(u16, Vec<u8>)> = scan.pes.drain().collect();
     for (pid, pes) in pending {
         scan.pes_done(pid, &pes);
+    }
+    for (pid, number) in scan.receiving.keys().copied().collect::<Vec<_>>() {
+        let since = scan.receiving[&(pid, number)].since.unwrap_or_default();
+        scan.page_ends(
+            pid,
+            number,
+            if scan.last > since {
+                scan.last
+            } else {
+                since + 2.0
+            },
+        );
     }
     // What was last sent of each page is a version too, from when it began.
     let browsing: Vec<(u16, Vec<String>)> = scan.browsing.drain().collect();
@@ -838,6 +862,26 @@ mod tests {
             file.extend(ts_packets(0x243, &pes(at(seconds), &packets)));
         }
         file
+    }
+
+    #[test]
+    fn padded_packets_and_incomplete_final_cue() {
+        let mut raw = recording();
+        raw.truncate(raw.len() - 2 * 188);
+        for (prefix, suffix) in [(0, 0), (4, 0), (0, 16)] {
+            let mut input = vec![1, 2, 3];
+            for packet in raw.chunks_exact(188) {
+                input.extend(vec![0; prefix]);
+                input.extend_from_slice(packet);
+                input.extend(vec![0; suffix]);
+            }
+            let scan = scan_reader(&input[..]).unwrap();
+            assert!(scan.subtitles[0].1.last().unwrap().text.contains("Ja,"));
+        }
+        for pointer in [200, 255] {
+            raw[4] = pointer;
+            assert!(scan_reader(&raw[..]).is_ok());
+        }
     }
 
     #[test]
