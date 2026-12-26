@@ -292,6 +292,11 @@ Checks:
 - Checks: fmt and clippy passed; tests: flick 676 passed, 67 ignored; flick-fetch 60 passed, 1 ignored.
 - The running app: Sharing & Remote on a fresh profile, with the switch off, showed both folder rows and the footnote.
 
+### Crate tests once per system in CI on 2026-12-26
+
+- `cargo test --locked --all-targets`, which the Rust jobs run on each system, includes every crate and `flick-serve`: 1,005 tests passed with 59 ignored on Linux (Tenderli).
+- `ci.yml` parsed as YAML. Nothing was run on macOS or Windows.
+
 ### Settings and app captures for a design review on 2026-12-20
 
 The user asked for a design council on the app's UX, especially how much Settings shows at once. No code changed. These captures were the council's input.
