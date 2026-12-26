@@ -704,7 +704,10 @@ pub fn parse_input(input: &str) -> Result<TorrentInput, TransferError> {
             .map_err(|_| invalid("This is not a valid .torrent file"))?;
         return Ok(TorrentInput::Bytes(bytes));
     }
-    if input.len() >= 8 && input[..8].eq_ignore_ascii_case("https://") {
+    if input
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
         let url =
             reqwest::Url::parse(input).map_err(|_| invalid("The torrent link is not valid"))?;
         if url.username() != "" || url.password().is_some() || url.host_str().is_none() {
@@ -713,7 +716,11 @@ pub fn parse_input(input: &str) -> Result<TorrentInput, TransferError> {
         return Ok(TorrentInput::Url(input.to_owned()));
     }
     let hex = input.len() == 40 && input.bytes().all(|b| b.is_ascii_hexdigit());
-    if hex || input.len() >= 7 && input[..7].eq_ignore_ascii_case("magnet:") {
+    if hex
+        || input
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:"))
+    {
         let magnet = librqbit::Magnet::parse(input)
             .map_err(|_| invalid("The magnet link or infohash is not valid"))?;
         if magnet.as_id20().is_none() {
@@ -1143,7 +1150,8 @@ impl ShareRoots {
             }
             let base = canonical
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
+                .map(|name| name.to_string_lossy().replace([':', '\\'], "_"))
+                .filter(|name| !name.starts_with('~'))
                 .unwrap_or_else(|| "Shared".to_owned());
             let mut name = base.clone();
             let mut n = 2;
@@ -1555,7 +1563,7 @@ struct Headless {
     fetches: Arc<FetchTable>,
     fetch_jobs: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Completed video paths written to `downloads_list`.
-    recorded: Mutex<Option<BTreeSet<PathBuf>>>,
+    recorded: Arc<Mutex<Option<BTreeSet<PathBuf>>>>,
     /// Serializes starts so two requests cannot race on one destination.
     starting: tokio::sync::Mutex<()>,
 }
@@ -1578,7 +1586,7 @@ impl Headless {
             resolved: Mutex::new(Vec::new()),
             fetches: Arc::new(FetchTable::default()),
             fetch_jobs: Mutex::new(Vec::new()),
-            recorded: Mutex::new(None),
+            recorded: Arc::default(),
             starting: tokio::sync::Mutex::new(()),
             download_dir,
         }
@@ -1881,6 +1889,7 @@ impl Headless {
         let salt = *self.rows.salt();
         let root = self.download_dir.clone();
         let list = self.downloads_list.clone();
+        let recorded = self.recorded.clone();
         let saved_id = move |path: &Path| {
             let path = path.canonicalize().ok()?;
             (flick_core::library::is_video(&path) && path.starts_with(&root))
@@ -1907,6 +1916,10 @@ impl Headless {
                 let saved = saved
                     .into_inner()
                     .unwrap_or_else(|poison| poison.into_inner());
+                // Serialize both read-modify-write paths. The next torrent
+                // update must reload any paths added by this link download.
+                let mut current = recorded.lock().unwrap_or_else(|e| e.into_inner());
+                *current = None;
                 if let Err(error) = append_downloads(&list, &folder, &saved) {
                     tracing::warn!("Could not record a link download: {error:#}");
                 }
@@ -2022,6 +2035,21 @@ fn refused(status: u16, what: &str, error: &anyhow::Error) -> TransferError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_input_and_root_aliases_are_safe_to_parse() {
+        for input in ["1234567é", "123456é"] {
+            assert!(parse_input(input).is_err());
+        }
+        #[cfg(unix)]
+        {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("Movie: One");
+            std::fs::create_dir(&folder).unwrap();
+            let shares = ShareRoots::new(&[folder]);
+            assert!(virtual_parts(&shares.roots[0].0).is_some());
+        }
+    }
 
     #[test]
     fn base64_round_trips_standard_alphabet() {

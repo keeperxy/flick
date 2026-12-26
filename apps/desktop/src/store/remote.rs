@@ -88,6 +88,7 @@ impl RemoteSettings {
             && self.progress.is_empty()
             && !self.serve
             && self.serve_name.is_empty()
+            && !self.allow_browsers
             && !self.allow_downloads
             && self.download_dir.is_none()
             && self.share_roots.is_empty()

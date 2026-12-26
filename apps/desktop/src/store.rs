@@ -589,7 +589,9 @@ impl Settings {
             });
         let file = RecentFile {
             path: path.to_owned(),
-            title: file_title(path),
+            title: self
+                .video(path)
+                .map_or_else(|| file_title(path), |video| video.title.clone()),
             position: duration,
             duration,
             dismissed: false,
@@ -1233,6 +1235,7 @@ pub struct Store {
     pub data: Settings,
     path: Option<PathBuf>,
     writer: persistence::Writer,
+    protect_source: bool,
 }
 
 impl Store {
@@ -1252,6 +1255,7 @@ impl Store {
                 Self {
                     data: Settings::default(),
                     path: None,
+                    protect_source: false,
                     writer: persistence::Writer::new(None),
                 }
             }
@@ -1261,6 +1265,7 @@ impl Store {
     /// A failed read never modifies the source file and falls back to defaults.
     pub fn load_from(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref().to_owned();
+        let mut protect_source = false;
         let mut initial = None;
         let mut data = match fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
@@ -1269,12 +1274,14 @@ impl Store {
                     data
                 }
                 Err(error) => {
+                    protect_source = true;
                     tracing::warn!(path = %path.display(), %error, "Invalid settings; using defaults");
                     Settings::default()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
             Err(error) => {
+                protect_source = true;
                 tracing::warn!(path = %path.display(), %error, "Cannot read settings; using defaults");
                 Settings::default()
             }
@@ -1283,6 +1290,7 @@ impl Store {
         Self {
             data,
             path: Some(path),
+            protect_source,
             writer: persistence::Writer::new(initial),
         }
     }
@@ -1299,6 +1307,10 @@ impl Store {
     /// Synchronous compatibility API, ordered with background saves.
     #[cfg_attr(not(test), allow(dead_code))] // Synchronous validation/diagnostic API.
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<()> {
+        anyhow::ensure!(
+            !self.protect_source || self.path() != Some(path.as_ref()),
+            "Settings could not be loaded. Refusing to overwrite the original file."
+        );
         self.writer
             .save(path.as_ref().to_owned(), self.data.clone())
     }
@@ -1310,6 +1322,10 @@ impl Store {
             .path
             .as_ref()
             .context("No settings directory is available")?;
+        anyhow::ensure!(
+            !self.protect_source,
+            "Settings could not be loaded. Refusing to overwrite the original file."
+        );
         self.writer.queue(path.clone(), self.data.clone())
     }
 
@@ -1875,6 +1891,10 @@ mod tests {
         let parent = directory.path().join("blocked");
         fs::write(&parent, "keep").unwrap();
         let broken = Store::load_from(parent.join("settings.json"));
+        assert!(broken.queue_save().is_err());
+        fs::remove_file(&parent).unwrap();
+        let broken = Store::load_from(parent.join("settings.json"));
+        fs::write(&parent, "keep").unwrap();
         broken.queue_save().unwrap();
         assert!(broken.flush().is_err());
         let error = broken.take_save_error().unwrap();
@@ -2000,6 +2020,20 @@ mod tests {
     }
 
     #[test]
+    fn watched_history_preserves_custom_title_and_remote_preferences_round_trip() {
+        let mut settings = Settings::default();
+        settings.remote.allow_browsers = true;
+        let mut settings: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(settings.remote.allow_browsers);
+        let path = Path::new("source.mkv");
+        settings.add_video(path);
+        settings.update_video_title(path, Some("Edited".into()));
+        settings.mark_watched(path);
+        assert_eq!(settings.recent[0].title, "Edited");
+    }
+
+    #[test]
     fn corrupt_settings_load_defaults_without_overwriting_the_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
@@ -2007,6 +2041,9 @@ mod tests {
         let store = Store::load_from(&path);
         assert_eq!(store.data.volume, 80.0);
         assert!(store.data.recent.is_empty());
+        assert!(store.queue_save().is_err());
+        assert!(store.save().is_err());
+        store.save_to(directory.path().join("export.json")).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"{broken json");
     }
 

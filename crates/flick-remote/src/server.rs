@@ -1059,7 +1059,12 @@ async fn listing(State(state): State<Arc<AppState>>) -> Response {
     let media = state.media.clone();
     let mut saved = {
         let _guard = state.progress.lock().await;
-        read_progress(&progress_path(&state)).await
+        read_progress(&progress_path(&state))
+            .await
+            .unwrap_or_else(|problem| {
+                tracing::warn!("Listing videos without progress: {problem:#}");
+                HashMap::new()
+            })
     };
     let advertise_hardware = state.advertise_hardware;
     let described = tokio::task::spawn_blocking(move || {
@@ -1953,14 +1958,20 @@ fn progress_path(state: &AppState) -> PathBuf {
     state.state_dir.join(PROGRESS_FILE)
 }
 
-async fn read_progress(path: &Path) -> HashMap<String, Progress> {
+async fn read_progress(path: &Path) -> anyhow::Result<HashMap<String, Progress>> {
     match tokio::fs::read(path).await {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            tracing::warn!("Ignoring unreadable {}: {error}", path.display());
-            HashMap::new()
-        }),
-        Err(_) => HashMap::new(),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(error) => Err(error.into()),
     }
+}
+
+fn progress_error(problem: anyhow::Error) -> Response {
+    tracing::warn!("Failed to read saved progress: {problem:#}");
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Could not read saved progress",
+    )
 }
 
 async fn get_progress(
@@ -1971,7 +1982,11 @@ async fn get_progress(
         return unknown_video();
     }
     let _guard = state.progress.lock().await;
-    match read_progress(&progress_path(&state)).await.remove(&id) {
+    let mut saved = match read_progress(&progress_path(&state)).await {
+        Ok(saved) => saved,
+        Err(problem) => return progress_error(problem),
+    };
+    match saved.remove(&id) {
         Some(progress) => Json(progress).into_response(),
         None => error(StatusCode::NOT_FOUND, "No progress saved for this video"),
     }
@@ -2020,7 +2035,10 @@ async fn put_progress(
         .min(now.saturating_add(PROGRESS_CLOCK_SKEW));
     let _guard = state.progress.lock().await;
     let path = progress_path(&state);
-    let mut saved = read_progress(&path).await;
+    let mut saved = match read_progress(&path).await {
+        Ok(saved) => saved,
+        Err(problem) => return progress_error(problem),
+    };
     if let Some(existing) = saved.get(&id)
         && existing.updated > progress.updated.saturating_add(PROGRESS_CONFLICT_WINDOW)
     {
@@ -2045,6 +2063,16 @@ async fn put_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn progress_only_defaults_for_missing_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("progress.json");
+        assert!(read_progress(&path).await.unwrap().is_empty());
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(read_progress(&path).await.is_err());
+        assert!(read_progress(root.path()).await.is_err());
+    }
 
     fn partial(start: u64, end: u64) -> RangeRequest {
         RangeRequest::Partial(ByteRange { start, end })

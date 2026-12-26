@@ -709,6 +709,7 @@ async fn run_loop(
                         )),
                         command => tokio::spawn(transfer_command(
                             command,
+                            remote.started.clone(),
                             ready.clone(),
                             initial_peers.clone(),
                             events.clone(),
@@ -1033,6 +1034,7 @@ struct DownloadAcceptance {
 
 async fn transfer_command(
     command: Command,
+    started: Arc<Mutex<HashSet<String>>>,
     session: Arc<TransferSession>,
     peers: Vec<std::net::SocketAddr>,
     events: mpsc::Sender<Event>,
@@ -1080,7 +1082,16 @@ async fn transfer_command(
         },
         Command::Pause(id) => session.pause(&id).await,
         Command::Resume(id) => session.resume(&id, peers).await,
-        Command::Remove { id, delete_files } => session.remove(&id, delete_files).await,
+        Command::Remove { id, delete_files } => {
+            let result = session.remove(&id, delete_files).await;
+            if result.is_ok() || session.snapshot(&id).is_err() {
+                started
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+            }
+            result
+        }
         Command::ReleaseForDeletion { id, reply } => {
             let result = session.release_for_deletion(&id).await.map_err(|e| {
                 trf(
@@ -1088,6 +1099,12 @@ async fn transfer_command(
                     &[&format_args!("{:#}", e)],
                 )
             });
+            if result.is_ok() {
+                started
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+            }
             reply.finish(result);
             Ok(())
         }

@@ -869,6 +869,9 @@ impl TransferSession {
             "Torrent is already managed by this session"
         );
         ensure!(!cancel.is_cancelled(), "Sharing cancelled before admission");
+        // Persist ownership before admission can yield. A caller may be
+        // cancelled at any await, including while the engine verifies data.
+        self.set_explicit_share(&infohash, true)?;
         let handle = self
             .session
             .add_torrent(
@@ -883,14 +886,17 @@ impl TransferSession {
             .await?
             .into_handle()
             .context("Missing shared torrent")?;
-        let verification = timeout(Duration::from_secs(120), handle.wait_until_initialized()).await;
-        if !matches!(verification, Ok(Ok(()))) || !handle.stats().finished {
+        let verification = tokio::select! {
+            result = handle.wait_until_initialized() => result,
+            () = cancel.cancelled() => bail!("Sharing cancelled during verification"),
+        };
+        if verification.is_err() || !handle.stats().finished {
             self.session
                 .delete(TorrentIdOrHash::Hash(parsed.info_hash), false)
                 .await?;
+            self.set_explicit_share(&infohash, false)?;
             bail!("Shared files did not verify; sharing was not started");
         }
-        self.set_explicit_share(&infohash, true)?;
         self.session.unpause(&handle).await?;
         Ok(SharedTorrent {
             infohash,
@@ -1123,10 +1129,17 @@ impl TransferSession {
         self.session
             .delete(TorrentIdOrHash::Hash(handle.info_hash()), false)
             .await?;
+        let is_download = !self.is_explicit_share(infohash);
         self.set_explicit_share(infohash, false)?;
         self.policy_changed.notify_one();
         if delete_files {
+            let mut folders = std::collections::BTreeSet::new();
             for path in paths {
+                if is_download && root.file_name() == Some(std::ffi::OsStr::new(infohash)) {
+                    for parent in path.ancestors().skip(1) {
+                        folders.insert(root.join(parent));
+                    }
+                }
                 validate_delete_path(&root, &path)?;
                 match delete_owned_file(&root, &path) {
                     Ok(()) => {}
@@ -1134,6 +1147,16 @@ impl TransferSession {
                     Err(e) => {
                         return Err(e).context("Transfer removed, but a file could not be deleted");
                     }
+                }
+            }
+            // Only empty directories on a deleted download's path qualify.
+            // Keep unrelated files and never recursively delete a tree.
+            for folder in folders.into_iter().rev() {
+                if folder.canonicalize().is_ok_and(|real| real == folder) {
+                    #[cfg(unix)]
+                    let _ = unlink_owned(Path::new("/"), &folder, libc::AT_REMOVEDIR);
+                    #[cfg(not(unix))]
+                    let _ = std::fs::remove_dir(folder);
                 }
             }
         }
@@ -1536,6 +1559,11 @@ async fn pause_completed_downloads(session: &Session, shares: &RwLock<HashSet<St
 
 #[cfg(unix)]
 fn delete_owned_file(root: &Path, relative: &Path) -> std::io::Result<()> {
+    unlink_owned(root, relative, 0)
+}
+
+#[cfg(unix)]
+fn unlink_owned(root: &Path, relative: &Path, flags: i32) -> std::io::Result<()> {
     use std::{
         ffi::CString,
         os::{
@@ -1570,8 +1598,8 @@ fn delete_owned_file(root: &Path, relative: &Path) -> std::io::Result<()> {
             .expect("validated relative path")
             .as_bytes(),
     )?;
-    // unlinkat never follows a final symlink and cannot delete a directory.
-    let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+    // unlinkat never follows the final symlink. AT_REMOVEDIR accepts only empty directories.
+    let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) };
     if result < 0 {
         return Err(std::io::Error::last_os_error());
     }

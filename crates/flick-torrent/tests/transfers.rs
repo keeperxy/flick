@@ -279,6 +279,13 @@ async fn state_lock_invalid_inputs_and_existing_destinations_are_safe() -> Resul
                 tokio::fs::write(&existing, b"Unrelated existing data").await?;
                 assert!(session.download(&resolved, None).await.is_err());
                 assert_eq!(tokio::fs::read(existing).await?, b"Unrelated existing data");
+                tokio::fs::remove_file(destination.join("sample.bin")).await?;
+                tokio::fs::remove_dir(&destination).await?;
+                let id = session.download(&resolved, None).await?;
+                session.resume(&id, vec![]).await?;
+                session.remove(&id, true).await?;
+                assert!(!destination.exists());
+                assert_eq!(session.download(&resolved, None).await?, id);
                 Ok(())
             }
             .await;
