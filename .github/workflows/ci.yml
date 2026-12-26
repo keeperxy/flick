@@ -51,6 +51,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The Rust jobs below lint and test these crates on every OS, as part of the
+  # workspace. This job only adds what they can't show: that the crates and
+  # flick-serve build, pass, and stay free of GPUI without the desktop app.
+  # Linux is enough for that; macOS runners are scarce.
   transfers:
     name: Crates without desktop / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -58,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - uses: actions/checkout@v7
         with:
