@@ -106,7 +106,8 @@ impl Queue {
             replace || self.work.len() < limit,
             "Playback is busy; try again shortly"
         );
-        if replace && let Some(old) = self.work.pop_back()
+        if replace
+            && let Some(old) = self.work.pop_back()
             && let Work::Seek(_, _, Some(reply)) = old.work
         {
             let _ = reply.send(SeekOutcome::Failed {
@@ -1073,11 +1074,7 @@ fn run(
                             OperationResult::Superseded => {
                                 if seek_fence.as_ref().is_some_and(|fence| fence.id == id) {
                                     let native_pos = player.refresh_position();
-                                    fail_seek_fence(
-                                        &mut seek_fence,
-                                        "Seek superseded",
-                                        native_pos,
-                                    );
+                                    fail_seek_fence(&mut seek_fence, "Seek superseded", native_pos);
                                 }
                             }
                             OperationResult::Failed(error) => {
@@ -1576,8 +1573,13 @@ fn run(
         };
         player.set_render_target(target.0, target.1);
         if publish {
-            let fence_outcome = seek_fence.as_ref().map(|fence| fence.poll(&player, request));
-            if let Some(SeekFenceOutcome::Confirmed { position, eof: true }) = fence_outcome
+            let fence_outcome = seek_fence
+                .as_ref()
+                .map(|fence| fence.poll(&player, request));
+            if let Some(SeekFenceOutcome::Confirmed {
+                position,
+                eof: true,
+            }) = fence_outcome
                 && let Some(fence) = &mut seek_fence
             {
                 // Retain the native EOF observation until `State::publish` succeeds.
@@ -1603,7 +1605,10 @@ fn run(
                     speed: snapshot.speed,
                     ..PlaybackSnapshot::default()
                 };
-            } else if let Some(SeekFenceOutcome::Confirmed { position, eof: true }) = fence_outcome
+            } else if let Some(SeekFenceOutcome::Confirmed {
+                position,
+                eof: true,
+            }) = fence_outcome
             {
                 // `mpv_get_property("eof-reached")` can flip before the async
                 // property-change event updates `cached_snapshot()`.
@@ -1672,7 +1677,9 @@ fn run(
         }
         let state = shared.lock();
         let pending = player.operations_pending() || stopping.is_some();
-        let confirming_seek = seek_fence.as_ref().is_some_and(|fence| fence.reply.is_some());
+        let confirming_seek = seek_fence
+            .as_ref()
+            .is_some_and(|fence| fence.reply.is_some());
         let delay = if pending || confirming_seek {
             Duration::from_millis(2)
         } else if disc.is_some() || (has_source && !state.snapshot.paused) {
@@ -2234,7 +2241,14 @@ mod tests {
         // Retained EOF confirmation stays confirmed across a retried publish.
         noop_fence.eof_confirmed = Some(60.0);
         assert_eq!(
-            noop_fence.evaluate(Some(59.5), Duration::from_millis(20), false, false, false, 1),
+            noop_fence.evaluate(
+                Some(59.5),
+                Duration::from_millis(20),
+                false,
+                false,
+                false,
+                1
+            ),
             SeekFenceOutcome::Confirmed {
                 position: 60.0,
                 eof: true,

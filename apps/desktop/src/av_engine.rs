@@ -654,7 +654,9 @@ impl Native {
             let mut engine = self.engine.borrow_mut();
             let engine = engine.as_mut()?;
             if !exact || self.fallback.borrow().is_some() {
-                return Some(Err(anyhow::anyhow!("Seek cannot be confirmed for this source")));
+                return Some(Err(anyhow::anyhow!(
+                    "Seek cannot be confirmed for this source"
+                )));
             }
             let (reply, receiver) = tokio::sync::oneshot::channel();
             engine.seek_to(seconds, exact, Some(reply));
@@ -2140,7 +2142,11 @@ pub(crate) mod mac {
             let seeking = self.seek_target();
             // A bridge seek must never save its optimistic target as progress.
             let position = seeking
-                .filter(|_| self.seeking.as_ref().is_some_and(|seek| seek.reply.is_none()))
+                .filter(|_| {
+                    self.seeking
+                        .as_ref()
+                        .is_some_and(|seek| seek.reply.is_none())
+                })
                 .unwrap_or_else(|| self.position());
             let duration = self.probe.duration;
             // SAFETY: the player is live.
