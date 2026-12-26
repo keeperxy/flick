@@ -1768,7 +1768,10 @@ impl Flick {
                     // Video paths are canonical, so the folder is too.
                     let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
                     crate::music::scan_media(&path).map(|paths| {
-                        (canonical, crate::music::MediaImport::read(paths, cache.as_deref()))
+                        (
+                            canonical,
+                            crate::music::MediaImport::read(paths, cache.as_deref()),
+                        )
                     })
                 })
                 .await;
