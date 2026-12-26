@@ -1,6 +1,6 @@
 //! Headless remote library server. See `docs/REMOTE.md` for running it on a
-//! Mac mini, `docs/REMOTE_PLAN.md` for the design, and
-//! `docs/REMOTE_DOWNLOADS_PLAN.md` for accepting downloads from other Flicks.
+//! Mac mini and
+//! `docs/TRANSFERS.md` for accepting downloads from other Flicks.
 //!
 //! Stdout carries one JSON line, `{"pairing": "...", "listen": "..."}`,
 //! at startup or for `--print-pairing`; with `--pair-code` the startup line
@@ -234,7 +234,10 @@ async fn main() -> Result<()> {
     let started = Server::start(ServerConfig {
         bind,
         token: token.clone(),
-        name: args.name.clone().unwrap_or_else(computer_name),
+        name: args
+            .name
+            .clone()
+            .unwrap_or_else(flick_remote::computer_name),
         sources,
         poster_cache: poster_cache().filter(|dir| dir.is_dir()),
         state_dir: state_dir.clone(),
@@ -619,28 +622,4 @@ fn poster_cache() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| project_dirs().map(|dirs| dirs.cache_dir().to_owned()))
         .map(|base| base.join("thumbnails"))
-}
-
-/// The computer's friendly name on macOS, else the host name.
-fn computer_name() -> String {
-    let run = |program: &str, args: &[&str]| {
-        std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|name| !name.is_empty())
-    };
-    let name = if cfg!(target_os = "macos") {
-        run("scutil", &["--get", "ComputerName"])
-    } else {
-        None
-    };
-    name.or_else(|| run("hostname", &[]))
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "Flick".to_owned())
 }

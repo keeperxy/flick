@@ -3443,7 +3443,7 @@ Tested commit `eeb7237`, after the entry below. Two review passes ran on the pol
 
 ### Remote library polish on 2026-11-11
 
-Tested commit `981d26a`, the merged polish work from [the remote library polish plan](REMOTE_POLISH_PLAN.md): `hello` and pairing codes, wake info, `resume` and `audio_tracks` in the listing, `?audio=` tiers, cache pruning, and `flick-serve status` and `pair-code` on the server; discovery, pairing by code, kept copies, automatic quality, notifications, Wake, the queue for a sleeping machine, and Continue Watching across machines on the desktop; the in-app server's pairing code and "Keep this Mac awake while sharing"; and the launchd agent. An independent review found problems on both sides. The fixes land after this commit: on the client, pairing-host validation, kept-copy part files, queueing on a timeout, wake address limits, automatic quality drift, and clock tolerance when merging positions; on the server, real MAC addresses on macOS, list caps, and the rate limiter's map. The server fixes were merged as `74e5117` (in `0b47629`) while this entry's checks ran; see the launchd section below. Same Mac mini as the entries below: Apple Silicon, macOS 27.2, Command Line Tools only (no Xcode), no libmpv, FFmpeg in `~/.local/bin`, Tailscale address 100.98.200.69.
+Tested commit `981d26a`, the merged polish work from [the remote library polish plan](REMOTE.md): `hello` and pairing codes, wake info, `resume` and `audio_tracks` in the listing, `?audio=` tiers, cache pruning, and `flick-serve status` and `pair-code` on the server; discovery, pairing by code, kept copies, automatic quality, notifications, Wake, the queue for a sleeping machine, and Continue Watching across machines on the desktop; the in-app server's pairing code and "Keep this Mac awake while sharing"; and the launchd agent. An independent review found problems on both sides. The fixes land after this commit: on the client, pairing-host validation, kept-copy part files, queueing on a timeout, wake address limits, automatic quality drift, and clock tolerance when merging positions; on the server, real MAC addresses on macOS, list caps, and the rate limiter's map. The server fixes were merged as `74e5117` (in `0b47629`) while this entry's checks ran; see the launchd section below. Same Mac mini as the entries below: Apple Silicon, macOS 27.2, Command Line Tools only (no Xcode), no libmpv, FFmpeg in `~/.local/bin`, Tailscale address 100.98.200.69.
 
 #### Backend tests (passing)
 
@@ -3496,6 +3496,8 @@ Tested commit `5a98467`. An independent review of the "download to another machi
 - Interactive use from the MacBook of the Save to picker, Downloads by machine, Watch Now before completion, and the Settings page after the rename has not been performed at this commit; the public download started from the MacBook and run on the Mac mini is recorded below.
 
 
+### Native platform checks on 2026-10-25
+
 | Platform | Native compilation and tests | Desktop playback | Native GPU video path |
 | --- | --- | --- | --- |
 | Linux | Native debug build, formatting, strict Clippy, 244 ordinary tests and expanded native backend tests pass on 2026-10-25 | Xvfb/Openbox session exercised for the review backlog and in all three interface styles; null audio | Deferred; hardware decoding unverified without a GPU |
@@ -3503,8 +3505,6 @@ Tested commit `5a98467`. An independent review of the "download to another machi
 | macOS | Historical PR #5 snapshot at `8bec302`: core/transfers pass, desktop has nine test failures. Final application `e16c4e7`: native CI compilation, strict lint, tests and packaging pass; [record](https://github.com/MohtashamMurshid/flick/blob/907e5ee2e2c34469845330ff46e97fb14890f8b6/docs/performance-implementation-2026-10-25/ci-e16c4e7.json) | Earlier pre-PR native sessions observed playback/CoreAudio; final PR interactive playback unverified | Deferred |
 
 The earlier macOS build/playback entries later in this log describe pre-PR revisions and remain historical evidence. They do not validate the final performance/deletion changes. Linux counts likewise name their tested revision below. Native CI unit/build results are recorded separately from actual interactive playback.
-
-The presentation adapter transfers decoded BGRA frames through CPU memory into GPUI images. It sizes frames to physical video bounds without a fixed resolution, axis, or pixel-budget cap. Checked native dimensions and allocation failures produce explicit errors. GPU rendering of those images does not establish hardware video decoding or zero-copy presentation. Treat this as a functional prototype. Hardware decoding, efficient GPU surface sharing, HDR correctness, battery use, and claims of being faster than VLC remain unverified.
 
 ### Appearance page renamed to Settings on 2026-11-10
 
@@ -3522,7 +3522,7 @@ The sidebar page that held style, Transfers, Remote Libraries, the downloads swi
 
 With `flick-serve --folder ~/Movies/flick-test --allow-downloads --download-dir ~/Movies/flick-test/downloads --share-root ~/Movies/flick-test --links` on the Mac mini's Tailscale address (public discovery on, as is the default without `--local-transfers`), `curl` from the MacBook Pro with the token: the listing advertised `downloads`, `stream-incomplete`, `links`, `shares` and the free space; `POST /v1/transfers/resolve` with the Sintel magnet (`08ada5a7…`, the Blender open movie used in earlier records) answered in 1 s with its eight files; `POST /v1/transfers` answered 201; the 129 MB download completed on the Mac mini within about 70 s and `GET /v1/transfers` then showed `seeding` at 100%; the listing gained `Sintel.mp4` as a complete video with its own id. A range read of the file while unfinished was not possible because it completed before the first read; the loopback test above covers that path. The desktop app on the MacBook was then relaunched with empty settings into onboarding for a hands-on session, whose outcome is recorded separately when it is done.
 
-Tested commit `d8cc148`, the merged `remote-downloads` branch: the server's command routes and the headless backend, the in-app backend over `Services`, Save to and Downloads by machine, Seed from, and the four onboarding screens. Same Mac mini as the entries below: Apple Silicon, Command Line Tools only (no Xcode, no Metal compiler), no libmpv, FFmpeg in `~/.local/bin`, Tailscale address 100.98.200.69. The design is in [the remote downloads plan](REMOTE_DOWNLOADS_PLAN.md).
+Tested commit `d8cc148`, the merged `remote-downloads` branch: the server's command routes and the headless backend, the in-app backend over `Services`, Save to and Downloads by machine, Seed from, and the four onboarding screens. Same Mac mini as the entries below: Apple Silicon, Command Line Tools only (no Xcode, no Metal compiler), no libmpv, FFmpeg in `~/.local/bin`, Tailscale address 100.98.200.69. The design is in [the transfers guide](TRANSFERS.md).
 
 #### Backend tests (passing)
 
@@ -4021,7 +4021,7 @@ CodeRabbit reviewed `051da49` and left 12 comments and one nitpick. All were che
 - **Subtitles:** the fallback folder applied only to permission errors, not read-only file systems, and it downloaded the subtitle a second time, using another download from the OpenSubtitles daily quota. `Client::download` now returns the subtitle in memory, and only saving is retried.
 - **Transfers:** if the transfer runtime could not be created, local files stayed pending because no empty transfer list was sent. It is sent now.
 - **Packaging test:** `packaging/macos/test-package-script.sh` used GNU `sed -i` and a `\n` replacement, which BSD `sed` on macOS handles differently. It now rewrites files with `grep -v` and `mv`, and joins lines with `paste`.
-- **Documentation:** removed stale statements that streaming is unimplemented (README, `docs/TRANSFERS.md`, `docs/SHARING_PLAN.md`), limited the HTTPS resume claim to what is tested, described the conditional license and SBOM copies in `THIRD_PARTY_NOTICES.md`, and stopped claiming a Flick license for the picture-in-picture icon, since the project has none yet.
+- **Documentation:** removed stale statements that streaming is unimplemented (README, `docs/TRANSFERS.md`), limited the HTTPS resume claim to what is tested, described the conditional license and SBOM copies in `THIRD_PARTY_NOTICES.md`, and stopped claiming a Flick license for the picture-in-picture icon, since the project has none yet.
 
 Checks on Linux: `cargo fmt --check`, strict Clippy with and without default features, and `cargo test` passed (44 library, 48 desktop and 9 local transfer tests; 11 ignored). New assertions cover duplicate episode copies, watched state through `remember`, Mark as Watched and Unwatched for local and torrent media, and the reserved keys. ShellCheck reported nothing, and the packaging test passed all 35 checks under GNU tools; it has not run with BSD tools. The exit-time poster fix, the read-only fallback and the runtime failure path have no automated test and were not exercised interactively. No desktop playback was run.
 
@@ -4525,7 +4525,7 @@ Release builds, Windows/macOS execution, audible output, successful portal selec
 
 ## Native build prerequisites
 
-Use the Rust 1.99.0 toolchain pinned in `rust-toolchain.toml`, including `rustfmt` and `clippy`. The application pins GPUI 0.2.2 and commits `Cargo.lock`; use `--locked` for repeatable dependency resolution. libmpv is loaded at runtime, so ordinary compilation and unit tests do not require libmpv headers or a linker import library. Transfer-only checks use `--no-default-features` and require no desktop prerequisites.
+Use the Rust 1.99.0 toolchain pinned in `rust-toolchain.toml`, including `rustfmt` and `clippy`. The application pins GPUI 0.2.2 and commits `Cargo.lock`; use `--locked` for repeatable dependency resolution. libmpv is loaded at runtime, so ordinary compilation and unit tests do not require libmpv headers or a linker import library. Backend-only checks use `--workspace --exclude flick` and require no desktop prerequisites.
 
 ### Linux
 
@@ -4573,26 +4573,10 @@ Playback additionally needs a compatible x64/ARM64 libmpv DLL and its dependenci
 
 ## Automated checks
 
-Run from the repository root:
+See [Checks](../CONTRIBUTING.md#checks) for the workspace commands and the ignored playback test. Generate the fixture below first. Use the filter `playback::tests` to include lifecycle, subtitle, end-of-file and paused seek regressions.
 
-```sh
-cargo fmt --all -- --check
-cargo check --locked --all-targets
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
-cargo build --locked --release
-```
+The null audio device lets the test verify timed playback, nonblack frames, seeking and media commands without opening a GPUI window or checking audible output.
 
-The native workflow runs these checks separately on `ubuntu-latest`, `windows-latest`, and `macos-latest`. Tests run without launching the graphical application. The ignored libmpv integration test requires the media runtime and is not part of the default test pass. After generating the fixture below, run it on Linux/macOS with:
-
-```sh
-FLICK_AUDIO=null FLICK_TEST_VIDEO=/tmp/flick-test.mp4 \
-  cargo test --locked playback::tests::real_playback -- --ignored --nocapture
-```
-
-Run all native regressions, including lifecycle/subtitle/EOF and paused seek image-content checks, by replacing the test filter with `playback::tests`.
-
-The null audio device allows playback timing to progress without sound hardware. This test checks actual nonblack frames, playback progress, seeking, and media commands; it does not open a GPUI window or verify audible output.
 
 ## Reproducible local media
 

@@ -3960,8 +3960,6 @@ impl Flick {
         let mut ended = None;
         let mut advanced = None;
         let mut loaded_now = false;
-        // Once a remote file has loaded or failed, libmpv no longer needs
-        // the token for new requests.
         for event in player.poll_events() {
             changed = true;
             match event {

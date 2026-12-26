@@ -20,7 +20,7 @@
 //! The token is never logged or put in a URL. `FLICK_REMOTE_TOKEN`
 //! overrides every saved token for development and is never saved.
 //!
-//! Downloads on another machine (`docs/REMOTE_DOWNLOADS_PLAN.md`):
+//! Downloads on another machine (`docs/TRANSFERS.md`):
 //! - [`RemoteState::destinations`] lists this Mac and every paired server
 //!   with what its listing allows, for the Save to pickers.
 //! - [`RemoteState::poll_transfers`] asks servers that accept downloads for
@@ -3842,6 +3842,27 @@ mod tests {
 
     type Answer = (u16, &'static str, Vec<u8>);
 
+    fn paired(port: u16) -> (tempfile::TempDir, RemoteState, Settings, String) {
+        let data = tempfile::tempdir().unwrap();
+        let mut state = RemoteState::with_data_dir(data.path());
+        let mut settings = Settings::default();
+        let id = state
+            .add_pairing(
+                &mut settings,
+                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
+            )
+            .unwrap();
+        (data, state, settings, id)
+    }
+
+    fn closed_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
     /// A loopback stand-in for a Flick server: one request per connection.
     fn fake_server(listing: Library, poster: Vec<u8>) -> u16 {
         loopback_server(move |_, path| {
@@ -4016,20 +4037,8 @@ mod tests {
 
     #[test]
     fn an_unreachable_server_is_offline() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let port = closed_port();
+        let (_data, mut state, settings, _) = paired(port);
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Offline
         });
@@ -4082,15 +4091,7 @@ mod tests {
                 (404, json, error_body("gone"))
             }
         });
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let id = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, settings, id) = paired(port);
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Online
         });
@@ -4149,15 +4150,7 @@ mod tests {
     #[test]
     fn no_worker_starts_after_shutdown() {
         let port = fake_server(library(1), Vec::new());
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let id = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (data, mut state, settings, id) = paired(port);
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Online
         });
@@ -4561,15 +4554,7 @@ mod tests {
         };
         listing.videos[1].complete = false;
         let port = fake_server(listing, Vec::new());
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let id = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, mut settings, id) = paired(port);
         settings.remote.servers[0].quality = Quality::Low720;
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Online
@@ -5003,15 +4988,7 @@ mod tests {
                 _ => (404, json, error_body("gone")),
             }
         });
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let id = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, settings, id) = paired(port);
         let answer = |state: &mut RemoteState, command: Command| {
             state.command(&settings, &id, command.clone());
             loop {
@@ -5110,15 +5087,7 @@ mod tests {
                 return;
             }
         };
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let id = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, mut settings, id) = paired(port);
         state.resolve(&settings, &id, "magnet:?xt=urn:btih:abc".into());
         next("resolving");
         state.cancel_resolve(&settings, &id);
@@ -5273,11 +5242,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let mut state = RemoteState::with_data_dir(data.path());
         let mut settings = Settings::default();
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = closed_port();
         let id = state
             .add_pairing(
                 &mut settings,
@@ -5392,22 +5357,10 @@ mod tests {
 
     #[test]
     fn starts_for_a_sleeping_machine_wait_and_are_sent_in_order_when_it_answers() {
-        let asleep = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let asleep = closed_port();
         let fake = Arc::new(Fake::default());
         let port = transfers_server(fake.clone(), true);
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let mini = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{asleep}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, mut settings, mini) = paired(asleep);
         settings.remote.servers[0].name = "Mac mini".into();
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Offline
@@ -5538,20 +5491,8 @@ mod tests {
 
     #[test]
     fn a_resolve_on_a_sleeping_machine_offers_to_queue_every_file() {
-        let asleep = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let mini = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{asleep}/#{TOKEN}"),
-            )
-            .unwrap();
+        let asleep = closed_port();
+        let (_data, mut state, mut settings, mini) = paired(asleep);
         settings.remote.servers[0].name = "Mac mini".into();
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Offline
@@ -5596,15 +5537,7 @@ mod tests {
     fn a_start_whose_answer_is_lost_is_not_queued_or_sent_twice() {
         let fake = Arc::new(Fake::default());
         let port = transfers_server(fake.clone(), true);
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let mini = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, mut settings, mini) = paired(port);
         settings.remote.servers[0].name = "Mac mini".into();
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Online
@@ -5656,11 +5589,7 @@ mod tests {
             url: "https://example.com/watch".into(),
         };
         // Nothing listening: never sent.
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let closed = closed_port();
         let (_, delivery) = rt.block_on(run_command(&http, &endpoint(closed), &start));
         assert_eq!(delivery, Delivery::Offline);
         // A name that does not resolve: never sent.
@@ -5740,15 +5669,7 @@ mod tests {
                 (404, "application/json", error_body("gone"))
             }
         });
-        let data = tempfile::tempdir().unwrap();
-        let mut state = RemoteState::with_data_dir(data.path());
-        let mut settings = Settings::default();
-        let id = state
-            .add_pairing(
-                &mut settings,
-                &format!("flick-remote://127.0.0.1:{port}/#{TOKEN}"),
-            )
-            .unwrap();
+        let (_data, mut state, mut settings, id) = paired(port);
         settings.remember_remote(&id, "v0", "Old", 30., 600.);
         // Saved here ten minutes ago; the server's far-future time counts
         // as a minute from now, which is newer by more than the window.

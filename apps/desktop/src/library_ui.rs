@@ -6709,7 +6709,6 @@ impl GridStep {
     }
 }
 
-/// Flick's app icon: a play glyph on a warm-to-violet gradient.
 /// Flick's app icon, the firefly from `docs/brand/flick-app-icon.svg`, as
 /// the Dock and the README show it.
 fn app_icon(size: f32) -> Div {

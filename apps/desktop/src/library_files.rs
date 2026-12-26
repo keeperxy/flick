@@ -1700,20 +1700,24 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn tracked(path: PathBuf, snapshot: u64, generation: u64) -> TrackedFile {
+        TrackedFile {
+            path,
+            snapshot,
+            generation,
+            poster: None,
+            incomplete: false,
+            location: None,
+        }
+    }
+
     fn fixture() -> (TempDir, PathBuf, Entry) {
         // Match canonical picker/folder imports and native watcher event paths
         // (macOS temp directories can be reached via /var and /private/var).
         let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let path = temp.path().join("generated.mp4");
         fs::write(&path, b"generated local media fixture").unwrap();
-        let entry = Entry::new(TrackedFile {
-            path: path.clone(),
-            snapshot: 1,
-            generation: 1,
-            poster: None,
-            incomplete: false,
-            location: None,
-        });
+        let entry = Entry::new(tracked(path.clone(), 1, 1));
         (temp, path, entry)
     }
 
@@ -1974,14 +1978,7 @@ mod tests {
     fn permission_denied_keeps_entry() {
         use std::os::unix::{fs::PermissionsExt, process::CommandExt};
         if let Some(path) = std::env::var_os("FLICK_FILES_PERMISSION_FIXTURE") {
-            let mut entry = Entry::new(TrackedFile {
-                path: path.into(),
-                snapshot: 1,
-                generation: 1,
-                poster: None,
-                incomplete: false,
-                location: None,
-            });
+            let mut entry = Entry::new(tracked(path.into(), 1, 1));
             assert!(matches!(
                 check(&mut entry, Instant::now()),
                 Some(Change::Unavailable(_))
@@ -2107,14 +2104,7 @@ mod tests {
         for i in 0..count {
             let path = temp.path().join(format!("generated-{i}.mp4"));
             fs::write(&path, b"generated local fixture").unwrap();
-            files.push(TrackedFile {
-                path,
-                snapshot: 1,
-                generation: 1,
-                poster: None,
-                incomplete: false,
-                location: None,
-            });
+            files.push(tracked(path, 1, 1));
         }
         let missing = files[0].path.clone();
         let mut proven = Entry::new(files[0].clone());
@@ -2174,14 +2164,7 @@ mod tests {
         let offline = missing.parent().unwrap().join("offline");
         let count = 10_000;
         let mut files: Vec<_> = (0..count)
-            .map(|i| TrackedFile {
-                path: offline.join(format!("generated-{i}.mp4")),
-                snapshot: 1,
-                generation: 1,
-                poster: None,
-                incomplete: false,
-                location: None,
-            })
+            .map(|i| tracked(offline.join(format!("generated-{i}.mp4")), 1, 1))
             .collect();
         let recovering = files[0].path.clone();
         files.push(TrackedFile {
@@ -2287,14 +2270,7 @@ mod tests {
     fn pending_proofs_are_coalesced_and_acknowledged_location_is_cached() {
         let (_temp, path, _entry) = fixture();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 1,
-            generation: 1,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 1, 1)]);
         let proof = wait_for(&worker, |observation| {
             observation.change == Change::Available
         });
@@ -2323,14 +2299,7 @@ mod tests {
         let sibling = temp.path().join("sibling.mp4");
         fs::write(&sibling, b"generated sibling fixture").unwrap();
         let worker = LibraryFiles::start().unwrap();
-        let file = |path: PathBuf, snapshot| TrackedFile {
-            path,
-            snapshot,
-            generation: 1,
-            poster: None,
-            incomplete: false,
-            location: None,
-        };
+        let file = |path: PathBuf, snapshot| tracked(path, snapshot, 1);
         worker.sync(vec![file(path.clone(), 1), file(sibling.clone(), 1)]);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut seen = HashSet::new();
@@ -2411,14 +2380,7 @@ mod tests {
     fn failed_native_watcher_is_reinstalled_on_focus() {
         let (_temp, path, _entry) = fixture();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 1,
-            generation: 1,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 1, 1)]);
         let proof = wait_for(&worker, |observation| {
             observation.change == Change::Available
         });
@@ -2637,14 +2599,7 @@ mod tests {
     fn native_watcher_detects_external_unlink_without_requested_rescan() {
         let (_temp, path, _entry) = fixture();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 1,
-            generation: 1,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 1, 1)]);
         let present = wait_for(&worker, |o| o.change == Change::Available);
         worker.acknowledge(present);
         fs::remove_file(&path).unwrap();
@@ -2658,14 +2613,7 @@ mod tests {
         let (_temp, path, _entry) = fixture();
         let ticket = prepare_trash(&path, 1).unwrap();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 2,
-            generation: 2,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 2, 2)]);
         let result = worker.trash(ticket.clone()).blocking_recv().unwrap();
         assert!(result.is_err());
         assert!(path.exists());
@@ -2790,28 +2738,14 @@ mod tests {
     fn reimported_generation_rechecks_stale_missing_before_any_new_result() {
         let (_temp, path, _entry) = fixture();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 1,
-            generation: 1,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 1, 1)]);
         let present = wait_for(&worker, |o| o.change == Change::Available);
         worker.acknowledge(present);
         fs::remove_file(&path).unwrap();
         let stale = wait_for(&worker, |o| o.change == Change::Missing);
         assert_eq!(stale.generation, 1);
         fs::write(&path, b"explicitly reimported fixture").unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 2,
-            generation: 2,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 2, 2)]);
         // Acknowledging late generation 1 must not adopt its absent baseline.
         worker.acknowledge(stale);
         let fresh = wait_for(&worker, |o| o.generation == 2);
@@ -2832,14 +2766,7 @@ mod tests {
             .map(|i| {
                 let path = temp.path().join(format!("generated-{i}.mp4"));
                 fs::write(&path, b"fixture").unwrap();
-                TrackedFile {
-                    path,
-                    snapshot: 1,
-                    generation: 1,
-                    poster: None,
-                    incomplete: false,
-                    location: None,
-                }
+                tracked(path, 1, 1)
             })
             .collect();
         let worker = LibraryFiles::start().unwrap();
@@ -2868,14 +2795,7 @@ mod tests {
     fn prepare_and_focus_reconcile_are_asynchronous_and_generation_checked() {
         let (_temp, path, _entry) = fixture();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 8,
-            generation: 8,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 8, 8)]);
         worker.prepare(path.clone(), 8, 42);
         worker.reconcile();
         let deadline = Instant::now() + Duration::from_secs(4);
@@ -2934,28 +2854,14 @@ mod tests {
     fn new_metadata_snapshot_rechecks_pending_absence_without_changing_delete_identity() {
         let (_temp, path, _entry) = fixture();
         let worker = LibraryFiles::start().unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 1,
-            generation: 7,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 1, 7)]);
         let present = wait_for(&worker, |o| o.change == Change::Available);
         worker.acknowledge(present);
         fs::remove_file(&path).unwrap();
         let old = wait_for(&worker, |o| o.change == Change::Missing);
         assert_eq!(old.snapshot, 1);
         fs::write(&path, b"restored before old callback").unwrap();
-        worker.sync(vec![TrackedFile {
-            path: path.clone(),
-            snapshot: 2,
-            generation: 7,
-            poster: None,
-            incomplete: false,
-            location: None,
-        }]);
+        worker.sync(vec![tracked(path.clone(), 2, 7)]);
         let fresh = wait_for(&worker, |o| o.snapshot == 2);
         assert_eq!(fresh.generation, 7);
         assert_ne!(fresh.change, Change::Missing);

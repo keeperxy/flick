@@ -175,18 +175,6 @@ struct Gate {
     caffeinate: Option<(u64, u32)>,
 }
 
-/// What a restart needs from the last start, without its one-shot parts.
-#[derive(Clone)]
-struct RestartOptions {
-    settings_path: PathBuf,
-    state_dir: PathBuf,
-    poster_cache: Option<PathBuf>,
-    name: String,
-    bind: Option<SocketAddr>,
-    ffmpeg: Option<PathBuf>,
-    browsers: bool,
-}
-
 /// The in-app server's state. One per window; `start` replaces a running
 /// server, `stop` and `shutdown` never block the UI thread.
 pub struct RemoteServe {
@@ -201,7 +189,7 @@ pub struct RemoteServe {
     gate: Arc<Mutex<Gate>>,
     /// The transfer worker; None uses the window's (`services::query_host`).
     host: Option<QueryHandle>,
-    restart: Option<RestartOptions>,
+    restart: Option<ServeOptions>,
     /// Tests receive each started server's backend here.
     tap: Option<mpsc::Sender<TransferBackend>>,
     /// The running server's codes; a clone is in its `ServerConfig`.
@@ -333,20 +321,10 @@ impl RemoteServe {
         };
         if restart
             && self.running.is_some()
-            && let Some(options) = self.restart.clone()
+            && let Some(options) = self.restart.take()
         {
             tracing::info!("Restarting the in-app server to accept downloads");
-            self.start(ServeOptions {
-                settings_path: options.settings_path,
-                state_dir: options.state_dir,
-                poster_cache: options.poster_cache,
-                name: options.name,
-                new_token: false,
-                bind: options.bind,
-                ffmpeg: options.ffmpeg,
-                before_start: None,
-                browsers: options.browsers,
-            });
+            self.start(options);
         }
     }
 
@@ -356,7 +334,9 @@ impl RemoteServe {
         self.generation += 1;
         self.status = ServeStatus::Starting;
         let generation = self.generation;
-        self.restart = Some(RestartOptions {
+        self.restart = Some(ServeOptions {
+            new_token: false,
+            before_start: None,
             settings_path: options.settings_path.clone(),
             state_dir: options.state_dir.clone(),
             poster_cache: options.poster_cache.clone(),
@@ -434,11 +414,7 @@ impl RemoteServe {
         self.close_pairing();
         if let Some(running) = self.running.take() {
             let _ = running.stop.send(());
-            if let Some(older) = self.stopping.replace(running.thread) {
-                // Two stops without a start in between: the older one is
-                // already ending; join it at quit.
-                crate::services::register_shutdown_worker(older);
-            }
+            self.stopping = Some(running.thread);
         }
     }
 
@@ -539,7 +515,7 @@ async fn serve(
         },
     };
     let name = match options.name.trim() {
-        "" => tokio::task::spawn_blocking(computer_name)
+        "" => tokio::task::spawn_blocking(flick_remote::computer_name)
             .await
             .unwrap_or_else(|_| "Flick".into()),
         name => name.to_owned(),
@@ -740,8 +716,7 @@ async fn release(held: &mut Option<tokio::process::Child>) {
     }
 }
 
-/// "Keep this Mac awake while sharing" as last saved; on when unreadable.
-fn saved_keep_awake(settings_path: &Path) -> bool {
+fn saved_remote_settings(settings_path: &Path) -> Option<crate::store::remote::RemoteSettings> {
     #[derive(Default, serde::Deserialize)]
     #[serde(default)]
     struct Saved {
@@ -750,7 +725,12 @@ fn saved_keep_awake(settings_path: &Path) -> bool {
     std::fs::read_to_string(settings_path)
         .ok()
         .and_then(|text| serde_json::from_str::<Saved>(&text).ok())
-        .is_none_or(|saved| saved.remote.keep_awake)
+        .map(|saved| saved.remote)
+}
+
+/// "Keep this Mac awake while sharing" as last saved; on when unreadable.
+fn saved_keep_awake(settings_path: &Path) -> bool {
+    saved_remote_settings(settings_path).is_none_or(|settings| settings.keep_awake)
 }
 
 type Published = Arc<tokio::sync::watch::Sender<Vec<Capability>>>;
@@ -788,13 +768,6 @@ async fn attach_transfers(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .capabilities = Some(publish.clone());
-    // Settings changed while the first answer was worked out.
-    setup
-        .gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .changed
-        .notify_one();
     let (sender, requests) = tokio::sync::mpsc::channel(32);
     (
         Some(TransferBackend::live(receiver, sender)),
@@ -854,15 +827,9 @@ async fn keep_capabilities(gate: Arc<Mutex<Gate>>, publish: Published) {
 
 /// The owner's settings as last saved; defaults when unreadable.
 fn saved_transfer_settings(settings_path: &Path) -> TransferSettings {
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct Saved {
-        remote: crate::store::remote::RemoteSettings,
-    }
-    std::fs::read_to_string(settings_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Saved>(&text).ok())
-        .map(|saved| TransferSettings::from_remote(&saved.remote))
+    saved_remote_settings(settings_path)
+        .as_ref()
+        .map(TransferSettings::from_remote)
         .unwrap_or_default()
 }
 
@@ -1183,31 +1150,6 @@ fn fetch_row(fetch: &FetchListing, salt: &Salt) -> FetchRow {
     }
 }
 
-/// The computer's friendly name on macOS, else the host name, as
-/// `flick-serve` chooses it.
-fn computer_name() -> String {
-    let run = |program: &str, args: &[&str]| {
-        std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|name| !name.is_empty())
-    };
-    let name = if cfg!(target_os = "macos") {
-        run("scutil", &["--get", "ComputerName"])
-    } else {
-        None
-    };
-    name.or_else(|| run("hostname", &[]))
-        .or_else(|| std::env::var("HOSTNAME").ok())
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .unwrap_or_else(|| "Flick".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1230,19 +1172,24 @@ mod tests {
         }
     }
 
-    fn get(listen: SocketAddr, path: &str, token: &str) -> String {
+    fn request(listen: SocketAddr, request: String) -> String {
         let mut stream = std::net::TcpStream::connect(listen).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        write!(
-            stream,
-            "GET {path} HTTP/1.1\r\nHost: {listen}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
+    }
+
+    fn get(listen: SocketAddr, path: &str, token: &str) -> String {
+        request(
+            listen,
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {listen}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+            ),
+        )
     }
 
     fn options(dir: &std::path::Path, new_token: bool) -> ServeOptions {
@@ -1332,19 +1279,13 @@ mod tests {
     }
 
     fn post(listen: SocketAddr, path: &str, body: &str) -> String {
-        let mut stream = std::net::TcpStream::connect(listen).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        write!(
-            stream,
-            "POST {path} HTTP/1.1\r\nHost: {listen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+        request(
+            listen,
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {listen}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
         )
-        .unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
-        response
     }
 
     fn pair_with(listen: SocketAddr, code: &str) -> String {

@@ -1,6 +1,5 @@
 //! "Keep on this Mac": copy a remote video to this computer for travel, show
-//! the copy in the library, and remove it later. Owned by the
-//! desktop-modules agent; the library view wires the menu items.
+//! the copy in the library, and remove it later.
 //!
 //! The copy is streamed from `GET /v1/media/{id}` with the bearer header
 //! into `<download folder>/From <server name>/<file name>` through a part
@@ -8,8 +7,7 @@
 //! by range on retry. Beside the part file a small JSON file records the
 //! size and the server's `ETag`/`Last-Modified`; a resume sends `If-Range`
 //! and starts over when either changed. The final name is chosen only at
-//! the rename. On completion the integration agent adds the path to the
-//! library and records a `store::remote::KeptCopy`.
+//! the rename. On completion the library adds the path and records a `store::remote::KeptCopy`.
 
 use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};

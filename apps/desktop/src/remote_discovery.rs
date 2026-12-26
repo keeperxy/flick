@@ -1,6 +1,5 @@
 //! Finding Flicks on the tailnet, pairing with a six-digit code, and waking
-//! a machine that is asleep. Owned by the desktop-modules agent; wired into
-//! the settings, onboarding, and library views by the integration agents.
+//! a machine that is asleep.
 //!
 //! Everything here is plain networking with no GPUI: the Tailscale CLI for
 //! peers, `GET /v1/hello` to recognise a Flick, `POST /v1/pair` to turn a

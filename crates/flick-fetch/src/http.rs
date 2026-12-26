@@ -1148,9 +1148,6 @@ pub(crate) mod tests {
             Some(cut) if first || behavior.cut_always => (start + cut).min(body.len()),
             _ => body.len(),
         };
-        if head.starts_with("HEAD ") {
-            return;
-        }
         for chunk in body[start..end].chunks(16 * 1024) {
             if let Some(delay) = behavior.delay {
                 tokio::time::sleep(delay).await;
@@ -1171,6 +1168,17 @@ pub(crate) mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
+    }
+
+    async fn fetch(file: &RemoteFile, folder: &Path) -> Result<PathBuf> {
+        download_file(
+            &plain_client(),
+            file,
+            folder,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
     }
 
     fn plain_client() -> reqwest::Client {
@@ -1295,13 +1303,7 @@ pub(crate) mod tests {
                 let folder = tempfile::tempdir()?;
                 let result = tokio::time::timeout(
                     Duration::from_secs(15),
-                    download_file(
-                        &plain_client(),
-                        &remote(&origin, &body, true),
-                        folder.path(),
-                        &CancellationToken::new(),
-                        &mut |_| {},
-                    ),
+                    fetch(&remote(&origin, &body, true), folder.path()),
                 )
                 .await?;
                 server.abort();
@@ -1347,13 +1349,7 @@ pub(crate) mod tests {
             let folder = tempfile::tempdir()?;
             let result = tokio::time::timeout(
                 Duration::from_secs(15),
-                download_file(
-                    &plain_client(),
-                    &remote(&origin, &body, false),
-                    folder.path(),
-                    &CancellationToken::new(),
-                    &mut |_| {},
-                ),
+                fetch(&remote(&origin, &body, false), folder.path()),
             )
             .await;
             server.abort();
@@ -1376,13 +1372,7 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir()?;
         let result = tokio::time::timeout(
             Duration::from_secs(25),
-            download_file(
-                &plain_client(),
-                &remote(&origin, &body, false),
-                folder.path(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            ),
+            fetch(&remote(&origin, &body, false), folder.path()),
         )
         .await;
         server.abort();
@@ -1419,13 +1409,7 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir()?;
         let result = tokio::time::timeout(
             Duration::from_secs(25),
-            download_file(
-                &plain_client(),
-                &remote(&origin, &body, false),
-                folder.path(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            ),
+            fetch(&remote(&origin, &body, false), folder.path()),
         )
         .await;
         server.abort();
@@ -1456,13 +1440,7 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir()?;
         let result = tokio::time::timeout(
             Duration::from_secs(20),
-            download_file(
-                &plain_client(),
-                &remote(&origin, &body, false),
-                folder.path(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            ),
+            fetch(&remote(&origin, &body, false), folder.path()),
         )
         .await;
         server.abort();
@@ -1495,14 +1473,7 @@ pub(crate) mod tests {
             Sidecar::path(&path).metadata()?.permissions().mode() & 0o777,
             expected & 0o600
         );
-        let result = download_file(
-            &plain_client(),
-            &file,
-            folder.path(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .await;
+        let result = fetch(&file, folder.path()).await;
         server.abort();
         let saved = result?;
         assert_eq!(saved.metadata()?.permissions().mode() & 0o777, expected);
@@ -1543,14 +1514,7 @@ pub(crate) mod tests {
                 interrupted_part(&path, &body[..prefix], Some(validator.clone()), &file.url)
                     .await?;
                 assert!(Sidecar::path(&path).metadata()?.len() <= MAX_IDENTITY);
-                let saved = download_file(
-                    &plain_client(),
-                    &file,
-                    folder.path(),
-                    &CancellationToken::new(),
-                    &mut |_| {},
-                )
-                .await?;
+                let saved = fetch(&file, folder.path()).await?;
                 server.abort();
                 assert_eq!(std::fs::read(saved)?, *body);
                 assert_eq!(names(folder.path()), ["clip.mp4"]);
@@ -1597,14 +1561,7 @@ pub(crate) mod tests {
                     &file.url,
                 )
                 .await?;
-                let saved = download_file(
-                    &plain_client(),
-                    &file,
-                    folder.path(),
-                    &CancellationToken::new(),
-                    &mut |_| {},
-                )
-                .await?;
+                let saved = fetch(&file, folder.path()).await?;
                 server.abort();
                 assert_eq!(std::fs::read(saved)?, *body);
                 assert_eq!(names(folder.path()), ["clip.mp4"]);
@@ -1651,14 +1608,7 @@ pub(crate) mod tests {
                 file.size = Some(body.len() as u64);
                 let path = part_path(folder.path(), "clip.mp4", &file.url);
                 interrupted_part(&path, &vec![0xff; prefix], validator.clone(), &file.url).await?;
-                let saved = download_file(
-                    &plain_client(),
-                    &file,
-                    folder.path(),
-                    &CancellationToken::new(),
-                    &mut |_| {},
-                )
-                .await?;
+                let saved = fetch(&file, folder.path()).await?;
                 server.abort();
                 assert_eq!(std::fs::read(saved)?, *body);
                 assert_eq!(names(folder.path()), ["clip.mp4"]);
@@ -1696,14 +1646,7 @@ pub(crate) mod tests {
                 &file.url,
             )
             .await?;
-            let saved = download_file(
-                &plain_client(),
-                &file,
-                folder.path(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            )
-            .await;
+            let saved = fetch(&file, folder.path()).await;
             server.abort();
             if unexpected_partial {
                 assert!(
@@ -1759,14 +1702,7 @@ pub(crate) mod tests {
             std::fs::write(&path, vec![0xff; 1000])?;
             let sidecar = Sidecar::path(&path);
             std::fs::write(&sidecar, &record)?;
-            let saved = download_file(
-                &plain_client(),
-                &file,
-                folder.path(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            )
-            .await?;
+            let saved = fetch(&file, folder.path()).await?;
             server.abort();
             assert_eq!(std::fs::read(saved)?, *body);
             assert_eq!(std::fs::read(sidecar)?, record);
@@ -1799,14 +1735,7 @@ pub(crate) mod tests {
                 } else {
                     symlink(&target, &link)?;
                 }
-                let saved = download_file(
-                    &plain_client(),
-                    &file,
-                    folder.path(),
-                    &CancellationToken::new(),
-                    &mut |_| {},
-                )
-                .await;
+                let saved = fetch(&file, folder.path()).await;
                 server.abort();
                 assert_eq!(std::fs::read(&target)?, b"keep these bytes");
                 assert_eq!(std::fs::read(&link)?, b"keep these bytes");
@@ -1869,14 +1798,7 @@ pub(crate) mod tests {
             &format!("{origin}/previous-redirect-target"),
         )
         .await?;
-        let saved = download_file(
-            &plain_client(),
-            &file,
-            folder.path(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .await?;
+        let saved = fetch(&file, folder.path()).await?;
         server.abort();
         assert_eq!(std::fs::read(saved)?, *body);
         let requests = requests.lock().unwrap();
@@ -1894,15 +1816,7 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir()?;
         let mut file = remote(&origin, &body, true);
         file.sha1 = Some("0".repeat(40));
-        let error = download_file(
-            &plain_client(),
-            &file,
-            folder.path(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error = fetch(&file, folder.path()).await.unwrap_err();
         server.abort();
         assert!(error.to_string().contains("checksum"), "{error}");
         assert!(names(folder.path()).is_empty());
@@ -2130,14 +2044,7 @@ pub(crate) mod tests {
                 vec![9; 50_000]
             };
             std::fs::write(&part, prefix)?;
-            let path = download_file(
-                &plain_client(),
-                &file,
-                folder.path(),
-                &CancellationToken::new(),
-                &mut |_| {},
-            )
-            .await?;
+            let path = fetch(&file, folder.path()).await?;
             server.abort();
             assert_eq!(std::fs::read(&path)?, *body);
             assert!(!part.exists());
@@ -2162,15 +2069,7 @@ pub(crate) mod tests {
         let file = remote(&origin, &body, true);
         let part = part_path(folder.path(), "clip.mp4", &file.url);
         std::fs::write(&part, vec![1; 1000])?;
-        let error = download_file(
-            &plain_client(),
-            &file,
-            folder.path(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error = fetch(&file, folder.path()).await.unwrap_err();
         server.abort();
         assert!(error.to_string().contains("checksum"), "{error}");
         assert!(names(folder.path()).is_empty());
@@ -2269,30 +2168,14 @@ pub(crate) mod tests {
         .await;
         let folder = tempfile::tempdir()?;
         let file = remote(&origin, &body, false);
-        let error = download_file(
-            &plain_client(),
-            &file,
-            folder.path(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error = fetch(&file, folder.path()).await.unwrap_err();
         assert!(error.to_string().contains("404"), "{error}");
         assert!(names(folder.path()).is_empty());
 
         let part = part_path(folder.path(), "clip.mp4", &file.url);
         let held = std::fs::File::create(&part)?;
         held.lock_exclusive()?;
-        let error = download_file(
-            &plain_client(),
-            &file,
-            folder.path(),
-            &CancellationToken::new(),
-            &mut |_| {},
-        )
-        .await
-        .unwrap_err();
+        let error = fetch(&file, folder.path()).await.unwrap_err();
         server.abort();
         assert!(error.to_string().contains("already downloading"), "{error}");
         Ok(())

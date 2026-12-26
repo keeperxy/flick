@@ -1658,7 +1658,7 @@ async fn fetch_job(
 }
 
 // Questions from the in-app remote server. Design and statuses:
-// `docs/REMOTE_DOWNLOADS_PLAN.md`; the HTTP side is `crate::remote_serve`.
+// `docs/TRANSFERS.md`; the HTTP side is `crate::remote_serve`.
 
 /// The worker of the window that started first, for the in-app server.
 static QUERY_HOST: Mutex<Option<QueryHandle>> = Mutex::new(None);

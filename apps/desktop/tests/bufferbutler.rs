@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{any, post};
 use axum::{Json, Router};
 use flick::bufferbutler::{
-    BufferButlerClient, ChapterInfo, EofDecision, PlaybackState, QueuedEpisode, SkipKind,
+    BufferButlerClient, EofDecision, PlaybackState, QueuedEpisode, SkipKind,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -136,6 +136,32 @@ fn write_private_config(path: &std::path::Path, endpoint: &str, token: &str) {
     }
 }
 
+fn test_playback(position: f64, duration: f64) -> PlaybackState<'static> {
+    PlaybackState {
+        position,
+        duration,
+        paused: false,
+        speed: 1.0,
+        chapters: &[],
+    }
+}
+
+fn wait_for_eof(
+    client: &mut BufferButlerClient,
+    path: &std::path::Path,
+    state: &PlaybackState<'_>,
+    timeout: Duration,
+) -> Option<EofDecision> {
+    let mut decision = None;
+    assert!(wait_for(timeout, || {
+        decision = client
+            .on_tick(Some(path), state, true, true, false)
+            .eof_decision;
+        decision.is_some()
+    }));
+    decision
+}
+
 fn wait_for<F: FnMut() -> bool>(timeout: Duration, mut pred: F) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -180,14 +206,7 @@ fn bridge_delivers_events_applies_start_position_skips_intro_and_resolves_eof_fr
     assert!(client.is_paired());
 
     let path = PathBuf::from("/Volumes/anime/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let mut playback = PlaybackState {
-        position: 0.0,
-        duration: 1420.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let mut playback = test_playback(0.0, 1420.0);
 
     client.on_file_loaded(&path, &playback);
 
@@ -242,15 +261,7 @@ fn bridge_delivers_events_applies_start_position_skips_intro_and_resolves_eof_fr
     // EOF returns Pending first, then resolves Queue(S01E02) from the reply to `ended`.
     playback.position = 1420.0;
     assert_eq!(client.on_eof(&playback), EofDecision::Pending);
-    let mut resolved = None;
-    assert!(wait_for(Duration::from_secs(3), || {
-        let actions = client.on_tick(Some(&path), &playback, true, true, false);
-        if actions.eof_decision.is_some() {
-            resolved = actions.eof_decision;
-            return true;
-        }
-        false
-    }));
+    let resolved = wait_for_eof(&mut client, &path, &playback, Duration::from_secs(3));
     assert_eq!(
         resolved,
         Some(EofDecision::Queue(QueuedEpisode {
@@ -304,14 +315,7 @@ fn credits_skip_to_full_duration_meets_99_percent_watched_threshold() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/anime/Show/S01E03.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let mut playback = PlaybackState {
-        position: 1330.0,
-        duration: 1420.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let mut playback = test_playback(1330.0, 1420.0);
 
     client.on_file_loaded(&path, &playback);
     assert!(wait_for(Duration::from_secs(3), || {
@@ -369,14 +373,7 @@ fn bridge_retries_transient_500_and_resolves_stop_at_eof_when_autoplay_disabled(
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 50.0,
-        duration: 1000.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(50.0, 1000.0);
 
     client.on_file_loaded(&path, &playback);
 
@@ -387,15 +384,7 @@ fn bridge_retries_transient_500_and_resolves_stop_at_eof_when_autoplay_disabled(
     }));
 
     assert_eq!(client.on_eof(&playback), EofDecision::Pending);
-    let mut eof_decision = None;
-    assert!(wait_for(Duration::from_secs(3), || {
-        let actions = client.on_tick(Some(&path), &playback, true, true, false);
-        if actions.eof_decision.is_some() {
-            eof_decision = actions.eof_decision;
-            return true;
-        }
-        false
-    }));
+    let eof_decision = wait_for_eof(&mut client, &path, &playback, Duration::from_secs(3));
     assert_eq!(eof_decision, Some(EofDecision::Stop));
     client.shutdown(&playback);
 }
@@ -425,14 +414,7 @@ fn unpaired_or_world_readable_config_stays_disabled_and_tracks_mode_changes() {
 
         // Tightening permissions in place (same inode/size/mtime) must re-enable pairing.
         let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-        let chapters: [ChapterInfo<'_>; 0] = [];
-        let playback = PlaybackState {
-            position: 0.0,
-            duration: 1000.0,
-            paused: false,
-            speed: 1.0,
-            chapters: &chapters,
-        };
+        let playback = test_playback(0.0, 1000.0);
         std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         client.on_file_loaded(&path, &playback);
         assert!(
@@ -487,14 +469,7 @@ fn bridge_does_not_follow_http_redirects() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 10.0,
-        duration: 1000.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(10.0, 1000.0);
     client.on_file_loaded(&path, &playback);
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -558,14 +533,7 @@ fn delayed_first_eof_reply_does_not_resolve_second_eof() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 990.0,
-        duration: 1000.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(990.0, 1000.0);
 
     client.on_file_loaded(&path, &playback);
     assert!(wait_for(Duration::from_secs(3), || {
@@ -581,15 +549,7 @@ fn delayed_first_eof_reply_does_not_resolve_second_eof() {
 
     // Wait for the pending EOF to resolve: it must ignore the first ended reply
     // (Stop) and resolve to Queue(S01E02) from the second ended reply.
-    let mut resolved = None;
-    assert!(wait_for(Duration::from_secs(3), || {
-        let actions = client.on_tick(Some(&path), &playback, true, true, false);
-        if actions.eof_decision.is_some() {
-            resolved = actions.eof_decision;
-            return true;
-        }
-        false
-    }));
+    let resolved = wait_for_eof(&mut client, &path, &playback, Duration::from_secs(3));
     assert_eq!(
         resolved,
         Some(EofDecision::Queue(QueuedEpisode {
@@ -629,14 +589,7 @@ fn unpairing_during_pending_eof_emits_unmanaged_fallback() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path.clone()));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 995.0,
-        duration: 1000.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(995.0, 1000.0);
 
     client.on_file_loaded(&path, &playback);
     assert!(wait_for(Duration::from_secs(3), || {
@@ -650,15 +603,7 @@ fn unpairing_during_pending_eof_emits_unmanaged_fallback() {
 
     // Config refresh happens within CONFIG_CHECK_INTERVAL (3s); once refreshed,
     // on_tick must emit Unmanaged once so Flick's local autoplay fallback runs.
-    let mut resolved = None;
-    assert!(wait_for(Duration::from_secs(4), || {
-        let actions = client.on_tick(Some(&path), &playback, true, true, false);
-        if actions.eof_decision.is_some() {
-            resolved = actions.eof_decision;
-            return true;
-        }
-        false
-    }));
+    let resolved = wait_for_eof(&mut client, &path, &playback, Duration::from_secs(4));
     assert_eq!(resolved, Some(EofDecision::Unmanaged));
     assert!(!client.is_paired());
     client.shutdown(&playback);
@@ -685,14 +630,7 @@ fn delayed_loaded_reply_crossing_unpair_or_same_token_repair_does_not_seek() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path.clone()));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 0.0,
-        duration: 1200.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(0.0, 1200.0);
 
     // Case 1: loaded reply arrives in worker.rx, then pairing file is removed before
     // the next UI tick (exercised through on_tick alone, within CONFIG_CHECK_INTERVAL).
@@ -770,14 +708,7 @@ fn direct_repair_during_pending_eof_reissues_ended_under_new_pairing() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path.clone()));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 995.0,
-        duration: 1000.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(995.0, 1000.0);
 
     client.on_file_loaded(&path, &playback);
     assert!(wait_for(Duration::from_secs(3), || {
@@ -791,15 +722,7 @@ fn direct_repair_during_pending_eof_reissues_ended_under_new_pairing() {
     write_private_config(&tmp_path, &endpoint_b, token_b);
     std::fs::rename(&tmp_path, &cfg_path).unwrap();
 
-    let mut resolved = None;
-    assert!(wait_for(Duration::from_secs(5), || {
-        let actions = client.on_tick(Some(&path), &playback, true, true, false);
-        if actions.eof_decision.is_some() {
-            resolved = actions.eof_decision;
-            return true;
-        }
-        false
-    }));
+    let resolved = wait_for_eof(&mut client, &path, &playback, Duration::from_secs(5));
     assert_eq!(
         resolved,
         Some(EofDecision::Queue(QueuedEpisode {
@@ -895,14 +818,7 @@ fn truncated_200_reply_retries_same_sequence_and_applies_start_position() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 0.0,
-        duration: 1200.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(0.0, 1200.0);
 
     client.on_file_loaded(&path, &playback);
     let mut seek_to = None;
@@ -985,14 +901,7 @@ fn shutdown_retries_early_failed_in_flight_skip_within_budget() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/tv/Show/S01E04.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let mut playback = PlaybackState {
-        position: 1330.0,
-        duration: 1420.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let mut playback = test_playback(1330.0, 1420.0);
 
     client.on_file_loaded(&path, &playback);
     assert!(wait_for(Duration::from_secs(3), || {
@@ -1014,14 +923,7 @@ fn shutdown_retries_early_failed_in_flight_skip_within_budget() {
         credits_in_flight.load(Ordering::SeqCst) == 1
     }));
     let shutdown_handle = std::thread::spawn(move || {
-        let empty: [ChapterInfo<'_>; 0] = [];
-        let final_state = PlaybackState {
-            position: target,
-            duration: 1420.0,
-            paused: false,
-            speed: 1.0,
-            chapters: &empty,
-        };
+        let final_state = test_playback(target, 1420.0);
         client.shutdown(&final_state);
     });
     std::thread::sleep(Duration::from_millis(50));
@@ -1061,14 +963,7 @@ fn shutdown_interrupts_slow_in_flight_request_within_flush_budget() {
 
     let mut client = BufferButlerClient::new(Some(cfg_path));
     let path = PathBuf::from("/Volumes/tv/Show/S01E01.mkv");
-    let chapters: [ChapterInfo<'_>; 0] = [];
-    let playback = PlaybackState {
-        position: 30.0,
-        duration: 1200.0,
-        paused: false,
-        speed: 1.0,
-        chapters: &chapters,
-    };
+    let playback = test_playback(30.0, 1200.0);
 
     client.on_file_loaded(&path, &playback);
     assert!(wait_for(Duration::from_secs(2), || {

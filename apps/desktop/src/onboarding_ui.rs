@@ -1,6 +1,6 @@
 //! First-launch onboarding: four screens that pair a library, offer to share
 //! this one, choose where downloads go, and confirm the seeding choice.
-//! Design: `docs/REMOTE_DOWNLOADS_PLAN.md`. Owned by the onboarding agent.
+//! Design: `docs/TRANSFERS.md`.
 //!
 //! `Flick` holds one [`OnboardingState`] and renders [`Flick::render_onboarding`]
 //! while `self.view == View::Onboarding`. [`needs_setup`] decides whether a
@@ -172,7 +172,6 @@ impl Flick {
     /// Switches to the onboarding view at its first step. Called by
     /// "Set up Flick again" in Settings. Clears `setup_done`, so quitting
     /// halfway comes back here on an empty library.
-    #[allow(dead_code)]
     pub(crate) fn start_onboarding(&mut self, cx: &mut Context<Self>) {
         let focus = self.onboarding.focus.take();
         self.onboarding = OnboardingState {
@@ -334,12 +333,7 @@ impl Flick {
         let text = field.read(cx).value().trim().to_owned();
         match self.remote.add_pairing(&mut self.store.data, &text) {
             Ok(id) => {
-                // A different server from an earlier test in this step.
-                if self.onboarding.tested.as_ref() != Some(&id) {
-                    self.forget_tested_server();
-                }
-                self.onboarding.tested = Some(id);
-                self.onboarding.pairing_error = None;
+                self.onboarding_paired(id);
                 self.persist();
             }
             Err(error) => self.onboarding.pairing_error = Some(error),

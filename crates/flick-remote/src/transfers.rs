@@ -1,6 +1,6 @@
 //! Commands a paired Flick may send to this server: start and manage
 //! torrents, link downloads, and shares, and read an unfinished download.
-//! Design: `docs/REMOTE_DOWNLOADS_PLAN.md`.
+//! Design: `docs/TRANSFERS.md`.
 //!
 //! The HTTP routes talk to a [`TransferBackend`], which is a channel. Two
 //! things answer on it:

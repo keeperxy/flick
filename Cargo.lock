@@ -2525,7 +2525,6 @@ name = "flick-serve"
 version = "0.1.4"
 dependencies = [
  "anyhow",
- "axum",
  "clap",
  "directories",
  "flick-fetch",
