@@ -32,14 +32,20 @@ const byTitle = (a: Video, b: Video) =>
 const byEpisode = (a: Video, b: Video) =>
   (a.episode?.season ?? 0) - (b.episode?.season ?? 0) || (a.episode?.number ?? 0) - (b.episode?.number ?? 0) || byTitle(a, b);
 
+const showKey = (name: string) => name.trim().replace(/[._\s]+/g, " ").toLowerCase();
+
 /** Shows by name, each with its episodes in order. */
 function shows(videos: Video[]): Map<string, Video[]> {
   const found = new Map<string, Video[]>();
+  const names = new Map<string, string>();
   for (const video of videos) {
     if (!video.episode) continue;
-    const list = found.get(video.episode.show) ?? [];
+    const key = showKey(video.episode.show);
+    const name = names.get(key) ?? video.episode.show;
+    names.set(key, name);
+    const list = found.get(name) ?? [];
     list.push(video);
-    found.set(video.episode.show, list);
+    found.set(name, list);
   }
   for (const list of found.values()) list.sort(byEpisode);
   return new Map([...found].sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: "base" })));
@@ -169,7 +175,7 @@ function content(context: LibraryContext): { title: string; nodes: HTMLElement[]
       };
     case "show": {
       const name = context.view.show;
-      const episodes = allShows.get(name) ?? [];
+      const episodes = [...allShows].find(([title]) => showKey(title) === showKey(name))?.[1] ?? [];
       const seasons = new Map<number, Video[]>();
       for (const episode of episodes) {
         const season = episode.episode?.season ?? 0;
@@ -209,7 +215,8 @@ function content(context: LibraryContext): { title: string; nodes: HTMLElement[]
 /** Draws the library into `root`, keeping the search field's focus. */
 export function renderLibrary(root: HTMLElement, context: LibraryContext): void {
   const { title, nodes } = content(context);
-  const searchHadFocus = document.activeElement?.classList.contains("w-search-input") ?? false;
+  const previous = root.querySelector<HTMLInputElement>(".w-search-input");
+  const searchHadFocus = previous && document.activeElement === previous;
 
   const nav = h(
     "nav",
@@ -227,7 +234,7 @@ export function renderLibrary(root: HTMLElement, context: LibraryContext): void 
     }),
   );
 
-  const signOut = h("button", { type: "button", class: "w-nav-item w-sign-out" }, icon("signOut"), h("span", {}, "Sign Out"));
+  const signOut = h("button", { type: "button", class: "w-nav-item w-sign-out", "aria-label": "Sign Out" }, icon("signOut"), h("span", {}, "Sign Out"));
   signOut.addEventListener("click", context.signOut);
 
   const sidebar = h(
@@ -244,6 +251,26 @@ export function renderLibrary(root: HTMLElement, context: LibraryContext): void 
     ),
   );
 
+  const back =
+    context.view.view === "show" && !context.query
+      ? (() => {
+          const button = h("button", { type: "button", class: "w-icon-button", "aria-label": "Shows" }, icon("back"));
+          button.addEventListener("click", () => context.go({ view: "shows" }));
+          return button;
+        })()
+      : null;
+
+  const heading = h("div", { class: "w-title" }, back, h("h1", {}, title));
+  const results = h("div", { class: "w-content" }, ...nodes);
+  if (searchHadFocus) {
+    // Keep the live field in the document so selection and IME state survive.
+    if (previous.value !== context.query) previous.value = context.query;
+    root.querySelector(".w-sidebar")!.replaceWith(sidebar);
+    root.querySelector(".w-title")!.replaceWith(heading);
+    root.querySelector(".w-content")!.replaceWith(results);
+    return;
+  }
+
   const input = h("input", {
     class: "w-search-input",
     type: "search",
@@ -255,32 +282,19 @@ export function renderLibrary(root: HTMLElement, context: LibraryContext): void 
   });
   input.addEventListener("input", () => context.search(input.value));
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && input.value) {
+    if (!event.isComposing && event.key === "Escape" && input.value) {
       event.preventDefault();
       context.search("");
     }
   });
 
-  const back =
-    context.view.view === "show" && !context.query
-      ? (() => {
-          const button = h("button", { type: "button", class: "w-icon-button", "aria-label": "Shows" }, icon("back"));
-          button.addEventListener("click", () => context.go({ view: "shows" }));
-          return button;
-        })()
-      : null;
-
   const header = h(
     "header",
     { class: "w-header" },
-    h("div", { class: "w-title" }, back, h("h1", {}, title)),
+    heading,
     h("label", { class: "w-search" }, icon("search"), input, h("kbd", { class: "w-search-key", "aria-hidden": "true" }, "/")),
   );
 
-  const main = h("main", { class: "w-main", id: "main" }, header, h("div", { class: "w-content" }, ...nodes));
+  const main = h("main", { class: "w-main", id: "main" }, header, results);
   root.replaceChildren(h("div", { class: "w-shell" }, sidebar, main));
-  if (searchHadFocus) {
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  }
 }

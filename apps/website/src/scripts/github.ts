@@ -55,6 +55,9 @@ function setText(id: string, text: string): void {
 
 function showRelease(section: HTMLElement | null, release: Release | null): void {
   setHeroRelease(release);
+  const wrap = document.getElementById("release-digest-wrap");
+  setText("release-digest", release?.digest ?? "");
+  if (wrap) wrap.hidden = !release?.digest;
   if (!release) {
     if (section) section.dataset.release = "none";
     setHref("[data-release-checksum]", LATEST_CHECKSUM);
@@ -79,11 +82,6 @@ function showRelease(section: HTMLElement | null, release: Release | null): void
   setHref("[data-release-checksum]", release.checksumUrl);
   for (const [platform, file] of Object.entries(release.others ?? {})) {
     if (file) setHref(`[data-release-file="${platform}"]`, file.url);
-  }
-  const wrap = document.getElementById("release-digest-wrap");
-  if (release.digest && wrap) {
-    setText("release-digest", release.digest);
-    wrap.hidden = false;
   }
   if (section) section.dataset.release = "available";
 }

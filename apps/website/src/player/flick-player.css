@@ -127,7 +127,7 @@ body.fp-page > .fp {
   display: none;
 }
 
-.fp-back {
+.fp-button.fp-back {
   grid-column: 1;
   width: 40px;
   height: 40px;
@@ -705,7 +705,7 @@ body.fp-page > .fp {
     gap: 6px;
   }
 
-  .fp-button {
+  .fp-button:where(:not(.fp-big-play, .fp-speed, .fp-back)) {
     width: 32px;
     height: 32px;
   }

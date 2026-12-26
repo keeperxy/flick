@@ -340,6 +340,7 @@ export class FlickPlayer {
   load(source) {
     const attempt = ++this.attempt;
     this.detach();
+    this.recoveredMediaError = false;
     this.clearMessage();
     this.setSpinner(true);
     const video = this.video;
@@ -372,7 +373,9 @@ export class FlickPlayer {
         if (source.autoplay !== false) this.play();
       };
       const failed = () => {
+        if (attempt !== this.attempt) return done();
         const code = video.error ? video.error.code : 0;
+        if (code === 3 && this.recoverMediaError()) return;
         // 2 is MEDIA_ERR_NETWORK; 3 and 4 mean the browser cannot decode it.
         done(new PlaybackError(code === 2 ? "network" : "unsupported", video.error?.message || "The video could not play"));
       };
@@ -414,14 +417,9 @@ export class FlickPlayer {
         if (!Hls || !Hls.isSupported()) return native();
         const hls = new Hls({ startPosition: start, backBufferLength: 90, enableWorker: false });
         this.hls = hls;
-        let recovered = false;
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal || attempt !== this.attempt) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
-            recovered = true;
-            hls.recoverMediaError();
-            return;
-          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && this.recoverMediaError()) return;
           const status = data.response && data.response.code;
           const error = new PlaybackError(
             data.type === Hls.ErrorTypes.NETWORK_ERROR ? "network" : "unsupported",
@@ -433,8 +431,16 @@ export class FlickPlayer {
         });
         hls.loadSource(source.src);
         hls.attachMedia(video);
-      }, () => native());
+      }, () => attempt === this.attempt ? native() : done());
     });
+  }
+
+  // Both the element and hls.js can report a decode failure. Retry once per source.
+  recoverMediaError() {
+    if (!this.hls || this.recoveredMediaError) return false;
+    this.recoveredMediaError = true;
+    this.hls.recoverMediaError();
+    return true;
   }
 
   /** Calls `onStall` if the playing attempt still waits after a while. */
@@ -525,7 +531,9 @@ export class FlickPlayer {
     }
     this.listen(video, "timeupdate", () => this.syncTime());
     this.listen(video, "error", () => {
+      if (this.playing !== this.attempt) return;
       const code = video.error ? video.error.code : 0;
+      if (code === 3 && this.recoverMediaError()) return;
       this.fail(this.attempt, new PlaybackError(code === 2 ? "network" : "unsupported", video.error?.message || "Playback stopped"));
     });
     this.listen(video, "progress", () => this.syncTime());
@@ -675,7 +683,7 @@ export class FlickPlayer {
           break;
         case "m":
         case "M":
-          video.muted = !video.muted;
+          this.muteButton.click();
           break;
         case "f":
         case "F":
@@ -1007,8 +1015,8 @@ export class FlickPlayer {
     this.menu.style.setProperty("--left", `${left}px`);
     this.menu.style.setProperty("--bottom", `${host.bottom - box.top + 10}px`);
     this.showControls();
-    this.menu.querySelector("[aria-checked=true]")?.focus({ preventScroll: true }) ||
-      this.menu.querySelector("button")?.focus({ preventScroll: true });
+    const current = this.menu.querySelector("[aria-checked=true]") ?? this.menu.querySelector("button");
+    current?.focus({ preventScroll: true });
   }
 
   closeMenu() {

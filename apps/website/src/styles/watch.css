@@ -25,16 +25,16 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --window: #232323;
-    --sidebar: #282828;
-    --surface: rgba(255, 255, 255, 0.035);
-    --popover: #2c2c2c;
-    --control: rgba(255, 255, 255, 0.08);
-    --control-hover: rgba(255, 255, 255, 0.12);
-    --selection: rgba(255, 255, 255, 0.07);
-    --border: rgba(255, 255, 255, 0.08);
-    --text: #f5f5f7;
-    --muted: #98989f;
+    --window: #171717;
+    --sidebar: #232323;
+    --surface: #ffffff0d;
+    --popover: #1e1e1e;
+    --control: #ffffff1a;
+    --control-hover: #ffffff26;
+    --selection: #ffffff1a;
+    --border: #ffffff1a;
+    --text: #ffffff;
+    --muted: #a2a2a2;
     --accent: #0a84ff;
     --danger: #ff6961;
     --thumb: #303030;
@@ -708,7 +708,7 @@ svg {
     min-height: 28px;
   }
 
-  .w-nav-item svg {
+  .w-nav .w-nav-item svg {
     display: none;
   }
 

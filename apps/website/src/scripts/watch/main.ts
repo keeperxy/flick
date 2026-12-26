@@ -124,16 +124,17 @@ async function refresh(quietly: boolean): Promise<void> {
     if (!closePlayer) drawLibrary(libraryView(readRoute()));
   } catch (error) {
     if (error instanceof ServerError && error.status === 401) signOut();
-    else if (!quietly) showUnreachable(error);
+    else if (!quietly && server) showUnreachable(error, {
+      address: server.address, token: server.token, name: library?.server_name ?? "your Flick",
+    });
   }
 }
 
-function showUnreachable(error: unknown): void {
-  const saved = loadSaved();
+function showUnreachable(error: unknown, saved: Saved): void {
   const retry = h("button", { type: "button", class: "w-button w-button-primary" }, icon("refresh"), "Try Again");
   retry.addEventListener("click", () => {
     retry.disabled = true;
-    start(saved!);
+    start(saved);
   });
   const other = h("button", { type: "button", class: "w-button" }, "Use Another Computer");
   other.addEventListener("click", signOut);
@@ -192,7 +193,7 @@ async function start(saved: Saved): Promise<void> {
     if (error instanceof ServerError && error.status === 401) {
       signOut();
     } else {
-      showUnreachable(error);
+      showUnreachable(error, saved);
     }
   } finally {
     root.removeAttribute("aria-busy");

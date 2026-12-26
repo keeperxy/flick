@@ -74,7 +74,8 @@ export function episodeTitle(video: Video): string {
   const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   let rest = displayTitle(video).replace(/\bs\d{1,2}\s*e\d{1,3}\b/i, " ").replace(/\b\d{1,2}x\d{1,3}\b/i, " ");
   const show = words(video.episode.show);
-  if (words(rest).startsWith(show)) {
+  const title = words(rest);
+  if (show && (title === show || title.startsWith(show + " "))) {
     let skipped = 0;
     // Drop as many leading characters as the show's name takes.
     const target = show.replace(/ /g, "");

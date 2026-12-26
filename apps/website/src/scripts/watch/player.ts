@@ -77,6 +77,9 @@ export function openPlayer(context: PlayerContext): () => void {
   const qualities = library.qualities;
   const fallback = video.complete ? defaultQuality(video, qualities) : null;
   const verdict = canPlay(video, probe);
+  const unavailable = video.complete
+    ? "This browser can't play this video, and the server can't convert it: FFmpeg isn't installed there."
+    : "This browser can't play the original video. Try again when the download finishes.";
 
   const resumeAt = (() => {
     const resume = video.resume;
@@ -86,8 +89,12 @@ export function openPlayer(context: PlayerContext): () => void {
     return resume.position;
   })();
 
+  let loadingFrom: number | null = null;
+  let request = 0;
+  const position = () => loadingFrom ?? media.currentTime;
+
   const save = (keepalive = false) => {
-    if (!started || closed && !keepalive) return;
+    if (!started || loadingFrom !== null || (closed && !keepalive)) return;
     const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : video.duration;
     const position = media.currentTime;
     if (!duration || position < 1) return;
@@ -106,7 +113,7 @@ export function openPlayer(context: PlayerContext): () => void {
   const showProblem = (problem: unknown) => {
     if (closed) return;
     const actions = [
-      { label: "Try Again", primary: true, onSelect: () => start(media.currentTime || resumeAt) },
+      { label: "Try Again", primary: true, onSelect: () => start(position()) },
       { label: "Back to Library", onSelect: context.onClose },
     ];
     if (problem instanceof ServerError && problem.status === 401) {
@@ -130,7 +137,7 @@ export function openPlayer(context: PlayerContext): () => void {
         player.showMessage(
           fallback
             ? "This video couldn't play in this browser, even converted."
-            : "This browser can't play this video, and the server can't convert it: FFmpeg isn't installed there.",
+            : unavailable,
           actions,
         );
       }
@@ -151,7 +158,7 @@ export function openPlayer(context: PlayerContext): () => void {
     }
     player.setQualities(items, quality, (choice) => {
       quality = choice;
-      start(media.currentTime);
+      start(position());
     });
     const tracks = video.audio_tracks;
     if (quality !== "original" && tracks.length > 1) {
@@ -164,7 +171,7 @@ export function openPlayer(context: PlayerContext): () => void {
         audio,
         (choice) => {
           audio = choice;
-          start(media.currentTime);
+          start(position());
         },
       );
     } else {
@@ -174,19 +181,22 @@ export function openPlayer(context: PlayerContext): () => void {
 
   /** Loads the current quality from `from` seconds, falling back once. */
   const start = async (from: number) => {
+    const id = ++request;
+    loadingFrom = from;
     player.clearMessage();
     syncMenus();
     describe();
     try {
       const ticket = await server.ticket();
-      if (closed) return;
+      if (closed || id !== request) return;
       const source =
         quality === "original"
           ? { src: server.media(ticket, video.id), start: from, expectVideo: video.width > 0, crossOrigin: true }
           : { src: server.hls(ticket, video.id, quality, audio || undefined), hls: true, start: from, crossOrigin: true };
       await player.load(source);
+      if (id === request) loadingFrom = null;
     } catch (problem) {
-      if (closed || (problem instanceof PlaybackError && problem.kind === "aborted")) return;
+      if (closed || id !== request || (problem instanceof PlaybackError && problem.kind === "aborted")) return;
       if (quality === "original" && problem instanceof PlaybackError && problem.kind === "unsupported" && fallback) {
         quality = fallback;
         start(from);
@@ -260,7 +270,7 @@ export function openPlayer(context: PlayerContext): () => void {
     if (fallback) quality = fallback;
     else {
       player.showMessage(
-        "This browser can't play this video, and the server can't convert it: FFmpeg isn't installed there.",
+        unavailable,
         [{ label: "Back to Library", onSelect: context.onClose }],
       );
     }
