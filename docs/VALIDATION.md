@@ -16,6 +16,7 @@ On Tenderli (Linux, Rust 1.100.1), each run used `FLICK_AUDIO=null CARGO_BUILD_J
 | Sum of test target times, median (range), seconds | 41.53 (41.10–46.48) | 39.24 (38.98–40.49) |
 | Active / ignored | 1,020 / 60 | 1,019 / 60 |
 | Runs with failures | 3/10 | 0/10 |
+| Gate seconds, in run order | 47.41, 47.38, 50.67, 46.99, 51.41, 46.44, 47.59, 46.10, 46.39, 45.07 | 43.62, 44.11, 43.77, 44.11, 43.60, 45.25, 45.45, 45.03, 43.28, 43.37 |
 | One-minute load at start, in run order | 21.07, 17.19, 14.03, 13.02, 13.59, 14.63, 9.21, 17.69, 10.63, 6.97 | 7.42, 11.01, 6.57, 8.63, 6.98, 3.45, 15.91, 10.40, 11.12, 6.94 |
 
 - Baseline failures affected resolve cancellation, offline detection and the FFmpeg probe. Concurrent stand-ins also reproduced Linux error 26 (text file busy). After the fixture changes, 100 rounds of the nine affected client, transcode and downloader tests passed. The fetch library target fell from about 2.54 s to 0.61 s.
