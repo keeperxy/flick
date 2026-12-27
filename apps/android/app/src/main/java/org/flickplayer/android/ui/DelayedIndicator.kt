@@ -16,14 +16,11 @@ const val INDICATOR_DELAY_MS = 300L
 const val INDICATOR_MIN_SHOWN_MS = 400L
 
 /**
- * Shows a loading indicator only once the work has lasted [showAfterMs], and
- * keeps it at least [minShownMs] once shown, so quick work shows nothing and
+ * Shows a loading indicator only once the work has lasted [INDICATOR_DELAY_MS], and
+ * keeps it at least [INDICATOR_MIN_SHOWN_MS] once shown, so quick work shows nothing and
  * slow work doesn't flicker. Times are milliseconds on one clock.
  */
-class DelayedIndicator(
-    private val showAfterMs: Long = INDICATOR_DELAY_MS,
-    private val minShownMs: Long = INDICATOR_MIN_SHOWN_MS,
-) {
+class DelayedIndicator {
     /** When the current stretch of work began. */
     private var started: Long? = null
 
@@ -34,10 +31,10 @@ class DelayedIndicator(
     fun update(busy: Boolean, now: Long): Boolean {
         if (busy) {
             val started = started ?: now.also { started = it }
-            if (shown == null && now - started >= showAfterMs) shown = now
+            if (shown == null && now - started >= INDICATOR_DELAY_MS) shown = now
         } else {
             started = null
-            shown?.let { if (now - it >= minShownMs) shown = null }
+            shown?.let { if (now - it >= INDICATOR_MIN_SHOWN_MS) shown = null }
         }
         return shown != null
     }
@@ -47,8 +44,8 @@ class DelayedIndicator(
         val started = started
         val shown = shown
         return when {
-            started != null && shown == null -> started + showAfterMs
-            started == null && shown != null -> shown + minShownMs
+            started != null && shown == null -> started + INDICATOR_DELAY_MS
+            started == null && shown != null -> shown + INDICATOR_MIN_SHOWN_MS
             else -> null
         }
     }

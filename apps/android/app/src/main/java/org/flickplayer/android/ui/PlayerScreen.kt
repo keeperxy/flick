@@ -277,19 +277,32 @@ private fun PlayerTopBar(session: PlaybackSession, onClose: () -> Unit, onMenu: 
                 onMenu = onMenu,
             )
         }
-        if (session.request.isRemote) QualityMenu(session, onMenu)
+        if (session.request.isRemote) {
+            val qualities = session.request.qualities
+            ChoiceMenu(
+                icon = null,
+                label = stringResource(R.string.quality),
+                value = qualityLabel(session.quality),
+                tag = "quality",
+                options = qualities.map { qualityLabel(it) to (it == session.quality) },
+                onSelect = { session.selectQuality(qualities[it]) },
+                onMenu = onMenu,
+                footer = if (qualities.size == 1) stringResource(R.string.original_only) else null,
+            )
+        }
     }
 }
 
 @Composable
 private fun ChoiceMenu(
-    icon: Int,
+    icon: Int?,
     label: String,
     value: String,
     tag: String,
     options: List<Pair<String, Boolean>>,
     onSelect: (Int) -> Unit,
     onMenu: (Boolean) -> Unit,
+    footer: String? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     fun show(value: Boolean) {
@@ -297,11 +310,15 @@ private fun ChoiceMenu(
         onMenu(value)
     }
     Box {
-        IconButton(
-            onClick = { show(true) },
-            modifier = Modifier.testTag(tag).semantics { stateDescription = value },
-        ) {
-            Icon(painterResource(icon), contentDescription = label, tint = Color.White)
+        val button = Modifier.testTag(tag).semantics { stateDescription = value }
+        if (icon == null) {
+            TextButton(onClick = { show(true) }, modifier = button.semantics { contentDescription = label }) {
+                Text(value, color = Color.White)
+            }
+        } else {
+            IconButton(onClick = { show(true) }, modifier = button) {
+                Icon(painterResource(icon), contentDescription = label, tint = Color.White)
+            }
         }
         DropdownMenu(expanded = open, onDismissRequest = { show(false) }) {
             options.forEachIndexed { index, (name, selected) ->
@@ -314,43 +331,8 @@ private fun ChoiceMenu(
                     },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun QualityMenu(session: PlaybackSession, onMenu: (Boolean) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    fun show(value: Boolean) {
-        open = value
-        onMenu(value)
-    }
-    val qualities = session.request.qualities
-    val current = qualityLabel(session.quality)
-    val description = stringResource(R.string.quality)
-    Box {
-        TextButton(
-            onClick = { show(true) },
-            modifier = Modifier.testTag("quality").semantics {
-                contentDescription = description
-                stateDescription = current
-            },
-        ) {
-            Text(current, color = Color.White)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { show(false) }) {
-            qualities.forEach { quality ->
-                DropdownMenuItem(
-                    text = { Text(qualityLabel(quality)) },
-                    leadingIcon = { CheckMark(quality == session.quality) },
-                    onClick = {
-                        show(false)
-                        session.selectQuality(quality)
-                    },
-                )
-            }
-            if (qualities.size == 1) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.original_only)) }, onClick = {}, enabled = false)
+            if (footer != null) {
+                DropdownMenuItem(text = { Text(footer) }, onClick = {}, enabled = false)
             }
         }
     }

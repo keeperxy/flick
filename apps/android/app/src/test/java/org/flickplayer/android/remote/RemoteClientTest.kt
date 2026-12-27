@@ -63,11 +63,7 @@ class RemoteClientTest {
             val client = RemoteClient(server.address)
             assertEquals("a".repeat(64), client.pair("012345"))
             for (code in listOf("٠١٢٣٤٥", "12345", "1234567", "12a456")) {
-                try {
-                    client.pair(code)
-                    fail("Expected an invalid code for $code")
-                } catch (_: RemoteError.InvalidCode) {
-                }
+                expect<RemoteError.InvalidCode> { client.pair(code) }
             }
             assertEquals(1, server.requests.size)
         }
@@ -76,13 +72,9 @@ class RemoteClientTest {
     @Test
     fun pairingAndAuthorizationErrorsFromCapturedResponses() = runTest {
         FixtureServer { Reply(403, fixture("pair-wrong.json")) }.use { server ->
-            try {
-                RemoteClient(server.address).pair("012345")
-                fail("Expected a wrong-code response")
-            } catch (error: RemoteError.Server) {
-                assertEquals(403, error.status)
-                assertTrue(error.serverMessage!!.contains("4 attempts left"))
-            }
+            val error = expect<RemoteError.Server> { RemoteClient(server.address).pair("012345") }
+            assertEquals(403, error.status)
+            assertTrue(error.serverMessage!!.contains("4 attempts left"))
         }
         FixtureServer { Reply(404, fixture("pair-closed.json")) }.use { server ->
             expect<RemoteError.NoCode> { RemoteClient(server.address).pair("012345") }

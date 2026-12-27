@@ -10,12 +10,6 @@ class DelayedIndicatorTest {
     private val indicator = DelayedIndicator()
 
     @Test
-    fun matchesTheDesktopTiming() {
-        assertEquals(300L, INDICATOR_DELAY_MS)
-        assertEquals(400L, INDICATOR_MIN_SHOWN_MS)
-    }
-
-    @Test
     fun workUnder300MillisecondsShowsNothing() {
         assertFalse(indicator.update(busy = true, now = 1_000))
         assertEquals(1_300L, indicator.nextChange())

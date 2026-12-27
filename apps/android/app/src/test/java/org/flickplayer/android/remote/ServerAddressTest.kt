@@ -36,10 +36,6 @@ class ServerAddressTest {
             client.mediaUrl("xyz", RemoteQuality.HIGH_1080, audio = 1),
         )
         assertEquals(
-            "http://flick.example:47117/v1/hls/xyz/480p/0.m4s",
-            client.mediaUrl("xyz", RemoteQuality.DATA_480, file = "0.m4s"),
-        )
-        assertEquals(
             "http://flick.example:47117/v1/subtitles/x/%2E%2E",
             ServerAddress.parse("flick.example").url(listOf("v1", "subtitles", "x", "..")),
         )

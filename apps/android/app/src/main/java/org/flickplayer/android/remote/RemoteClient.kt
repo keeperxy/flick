@@ -78,12 +78,12 @@ class RemoteClient(
         return decode(send(listOf("progress", id), method = "PUT", body = body))
     }
 
-    /** The file itself at Original; otherwise a file of the tier's HLS stream. */
-    fun mediaUrl(id: String, quality: RemoteQuality, file: String = "index.m3u8", audio: Int? = null): String =
+    /** The file itself at Original; otherwise the tier's HLS playlist. */
+    fun mediaUrl(id: String, quality: RemoteQuality, audio: Int? = null): String =
         if (quality == RemoteQuality.ORIGINAL) {
             address.url(listOf("v1", "media", id))
         } else {
-            address.url(listOf("v1", "hls", id, quality.wire, file), audio?.let { "audio=$it" })
+            address.url(listOf("v1", "hls", id, quality.wire, "index.m3u8"), audio?.let { "audio=$it" })
         }
 
     /**

@@ -41,7 +41,6 @@ data class RemoteLibrary(
 data class RemoteVideo(
     val id: String,
     val title: String,
-    @SerialName("file_name") val fileName: String = "",
     val duration: Double = 0.0,
     val episode: Episode? = null,
     val complete: Boolean = true,
@@ -70,7 +69,6 @@ data class RemoteVideo(
         val track: Int,
         val language: String? = null,
         val title: String? = null,
-        val channels: Int = 0,
     )
 }
 

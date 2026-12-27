@@ -80,7 +80,7 @@ fun VideoRow(
         },
         trailingContent = trailing ?: {
             Icon(
-                painterResource(R.drawable.ic_play),
+                painterResource(R.drawable.ic_pip_play),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
             )

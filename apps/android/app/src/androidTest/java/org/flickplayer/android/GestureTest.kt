@@ -231,7 +231,6 @@ class GestureTest {
         x: Float,
         downTime: Long,
         eventTime: Long = SystemClock.uptimeMillis(),
-        wait: Boolean = true,
     ): Long {
         val (screenX, screenY) = read {
             val at = IntArray(2)
@@ -240,9 +239,9 @@ class GestureTest {
         }
         val event = MotionEvent.obtain(downTime, eventTime, action, screenX, screenY, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
-        assertTrue("Injecting $event", automation.injectInputEvent(event, wait))
+        assertTrue("Injecting $event", automation.injectInputEvent(event, true))
         event.recycle()
-        if (wait) instrumentation.waitForIdleSync()
+        instrumentation.waitForIdleSync()
         return downTime
     }
 

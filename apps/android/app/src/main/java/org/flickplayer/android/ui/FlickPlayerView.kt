@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.SystemClock
-import android.util.AttributeSet
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -33,10 +32,7 @@ import kotlin.math.hypot
  * follow [DelayedIndicator] rather than Media3's, which shows at once.
  */
 @OptIn(UnstableApi::class)
-class FlickPlayerView @JvmOverloads constructor(
-    context: Context,
-    attrs: AttributeSet? = null,
-) : PlayerView(context, attrs) {
+class FlickPlayerView(context: Context) : PlayerView(context) {
     /** What the gestures do; set by the player screen. */
     interface Actions {
         fun canSeek(): Boolean
@@ -149,9 +145,6 @@ class FlickPlayerView @JvmOverloads constructor(
         schedule()
         return true
     }
-
-    // PlayerView shows or hides the controls here; gestures call it for a tap, as do accessibility services.
-    override fun performClick(): Boolean = super.performClick()
 
     override fun onDetachedFromWindow() {
         gestures.reset()

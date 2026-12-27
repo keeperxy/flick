@@ -8,11 +8,11 @@ interface HoldTarget {
 
 /**
  * Touch and hold for a faster speed. [begin] remembers the speed and whether
- * the video was paused, then plays at [holdSpeed]: a paused video plays while
+ * the video was paused, then plays at [HOLD_SPEED]: a paused video plays while
  * held. [end] puts back exactly what it changed, unless something else changed
  * it during the hold: a speed picked from the menu, or a pause, is kept.
  */
-class SpeedHold(private val holdSpeed: Float = HOLD_SPEED) {
+class SpeedHold {
     private class Saved(val speed: Float, val playWhenReady: Boolean)
 
     private var saved: Saved? = null
@@ -23,14 +23,14 @@ class SpeedHold(private val holdSpeed: Float = HOLD_SPEED) {
     fun begin(target: HoldTarget) {
         if (saved != null) return
         saved = Saved(target.speed, target.playWhenReady)
-        target.speed = holdSpeed
+        target.speed = HOLD_SPEED
         target.playWhenReady = true
     }
 
     fun end(target: HoldTarget) {
         val saved = saved ?: return
         this.saved = null
-        if (target.speed == holdSpeed) target.speed = saved.speed
+        if (target.speed == HOLD_SPEED) target.speed = saved.speed
         if (!saved.playWhenReady && target.playWhenReady) target.playWhenReady = false
     }
 
