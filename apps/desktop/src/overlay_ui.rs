@@ -25,22 +25,17 @@ pub struct Overlays {
     logo: Option<(PathBuf, Corner, u32, (u32, u32))>,
     /// Each logo goes to a new file: libmpv maps the file it is given, and
     /// rewriting one it still reads could crash it.
-    logo_file: Option<PathBuf>,
-    logo_count: u64,
+    logo_file: Option<tempfile::NamedTempFile>,
 }
 
-impl Drop for Overlays {
-    fn drop(&mut self) {
-        self.replace_logo_file(None);
-    }
-}
-
-impl Overlays {
-    fn replace_logo_file(&mut self, next: Option<PathBuf>) {
-        if let Some(old) = std::mem::replace(&mut self.logo_file, next) {
-            let _ = std::fs::remove_file(old);
-        }
-    }
+fn write_logo(bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
+    let mut file = tempfile::Builder::new()
+        .prefix("flick-logo-")
+        .suffix(".bgra")
+        .tempfile()?;
+    file.write_all(bytes)?;
+    Ok(file)
 }
 
 /// Logo opacities Settings offers, in percent.
@@ -171,25 +166,23 @@ impl Flick {
         self.video_overlays.logo = wanted.clone();
         let Some((path, corner, opacity, osd)) = wanted else {
             self.command(&["overlay-remove", LOGO], cx);
-            self.video_overlays.replace_logo_file(None);
+            self.video_overlays.logo_file = None;
             return;
         };
         let target = (osd.0 as f32 * LOGO_WIDTH).round() as u32;
         match logo_pixels(&path, target, opacity) {
             Ok((width, height, bytes)) => {
-                self.video_overlays.logo_count += 1;
-                let file = std::env::temp_dir().join(format!(
-                    "flick-logo-{}-{}.bgra",
-                    std::process::id(),
-                    self.video_overlays.logo_count
-                ));
-                if let Err(error) = std::fs::write(&file, &bytes) {
-                    self.error = Some(trf("Could not prepare the logo. {0}", &[&error]));
-                    return;
-                }
-                self.video_overlays.replace_logo_file(Some(file.clone()));
+                let file = match write_logo(&bytes) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        self.error = Some(trf("Could not prepare the logo. {0}", &[&error]));
+                        return;
+                    }
+                };
+                let path = file.path().to_path_buf();
+                self.video_overlays.logo_file = Some(file);
                 let (x, y) = logo_position(corner, osd, (width, height));
-                let Some(file) = file.to_str() else {
+                let Some(file) = path.to_str() else {
                     return;
                 };
                 self.command(
@@ -335,31 +328,17 @@ impl Flick {
 
     /// Asks for a logo image to show over videos.
     pub(super) fn choose_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr("Choose a logo image").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = receiver.await;
-            if matches!(picked, Err(_) | Ok(Err(_))) {
-                let _ = this.update(cx, |this, cx| {
-                    this.error = Some(tr("The file picker could not open.").into());
-                    cx.notify();
-                });
-                return;
-            }
-            if let Ok(Ok(Some(paths))) = picked
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    this.set_player(|p| p.logo = Some(path), cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.pick_one(
+            true,
+            false,
+            tr("Choose a logo image"),
+            window,
+            cx,
+            |this, path, _, cx| {
+                this.set_player(|p| p.logo = Some(path), cx);
+                cx.notify();
+            },
+        );
     }
 }
 

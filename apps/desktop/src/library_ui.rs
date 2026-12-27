@@ -495,11 +495,96 @@ fn reveal_on_hover(el: Div, group: SharedString, revealed: bool) -> Div {
     }
 }
 
+pub(super) fn result_heading(t: &Theme, text: &'static str) -> Div {
+    div()
+        .px_2()
+        .pt_2()
+        .pb_1()
+        .text_size(t.font(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.muted)
+        .child(text)
+}
+
+pub(super) fn result_tile(t: &Theme, name: &'static str) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.))
+        .rounded(px(6.))
+        .bg(t.control)
+        .child(icon(name, 16., t.text))
+}
+
+pub(super) fn result_text(t: &Theme, title: SharedString, detail: Option<SharedString>) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w(px(0.))
+        .child(div().overflow_hidden().whitespace_nowrap().child(title))
+        .when_some(detail, |d, detail| {
+            d.child(
+                div()
+                    .text_size(t.font(12.))
+                    .text_color(t.muted)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(detail),
+            )
+        })
+}
+
+pub(super) fn hover_play(t: &Theme, group: SharedString) -> Div {
+    if t.style == Style::Mac {
+        return grid_hover_ring(t, group);
+    }
+    reveal_on_hover(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000059))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(44.))
+                    .rounded_full()
+                    .bg(rgba(0xffffff33))
+                    .child(icon("play", 22., rgb(0xffffff))),
+            ),
+        group,
+        false,
+    )
+}
+
+pub(super) fn poster_progress(t: &Theme, progress: f32) -> Div {
+    div()
+        .absolute()
+        .left(px(8.))
+        .right(px(8.))
+        .bottom(px(8.))
+        .h(px(4.))
+        .rounded_full()
+        .bg(rgba(0xffffff4d))
+        .child(
+            div()
+                .h_full()
+                .w(relative(progress))
+                .rounded_full()
+                .bg(t.accent),
+        )
+}
+
 /// Raycast's hovered grid item: a 2 px ring at 40% of the text color just
 /// inside the poster, with a 1 px ring of the page color inside it, so the
 /// ring shows on dark and light posters alike. It shows only while `group`
 /// is hovered, over the poster and outside the card's layout.
-pub(super) fn grid_hover_ring(t: &Theme, group: SharedString) -> Div {
+fn grid_hover_ring(t: &Theme, group: SharedString) -> Div {
     let page = if t.dark {
         rgba(0x00000066)
     } else {
@@ -586,19 +671,41 @@ fn grid_row_range(row: usize, columns: usize, count: usize) -> std::ops::Range<u
     start..start.saturating_add(columns).min(count)
 }
 
-fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
-    let mut videos = Vec::with_capacity(paths.len());
+fn collect_library_paths(
+    paths: Vec<PathBuf>,
+) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>, Vec<String>) {
+    let mut videos = Vec::new();
+    let mut folders = Vec::new();
+    let mut torrents = Vec::new();
     let mut errors = Vec::new();
     for path in paths {
-        match crate::music::canonical_media(&path) {
-            Ok(path) => videos.push(path),
-            Err(error) => errors.push(trf(
-                "Could not add {0}: {1}",
-                &[&path.display(), &format_args!("{:#}", error)],
-            )),
+        if path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
+        {
+            torrents.push(path);
+        } else if path.is_dir() {
+            match crate::music::scan_media(&path) {
+                Ok(found) => {
+                    videos.extend(found);
+                    folders.push(path.canonicalize().unwrap_or(path));
+                }
+                Err(error) => errors.push(trf(
+                    "Could not add {0}: {1}",
+                    &[&path.display(), &format_args!("{:#}", error)],
+                )),
+            }
+        } else {
+            match crate::music::canonical_media(&path) {
+                Ok(path) => videos.push(path),
+                Err(error) => errors.push(trf(
+                    "Could not add {0}: {1}",
+                    &[&path.display(), &format_args!("{:#}", error)],
+                )),
+            }
         }
     }
-    (videos, errors)
+    (videos, folders, torrents, errors)
 }
 
 /// Adding files to the library: one state for the welcome screen, the
@@ -1080,37 +1187,7 @@ impl Flick {
             let (media, folders, torrents, errors) = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut videos = Vec::new();
-                    let mut folders = Vec::new();
-                    let mut torrents = Vec::new();
-                    let mut errors = Vec::new();
-                    for path in paths {
-                        if path
-                            .extension()
-                            .is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
-                        {
-                            torrents.push(path);
-                        } else if path.is_dir() {
-                            match crate::music::scan_media(&path) {
-                                Ok(found) => {
-                                    videos.extend(found);
-                                    folders.push(path.canonicalize().unwrap_or(path));
-                                }
-                                Err(error) => errors.push(trf(
-                                    "Could not add {0}: {1}",
-                                    &[&path.display(), &format_args!("{:#}", error)],
-                                )),
-                            }
-                        } else {
-                            match crate::music::canonical_media(&path) {
-                                Ok(path) => videos.push(path),
-                                Err(error) => errors.push(trf(
-                                    "Could not add {0}: {1}",
-                                    &[&path.display(), &format_args!("{:#}", error)],
-                                )),
-                            }
-                        }
-                    }
+                    let (videos, folders, torrents, errors) = collect_library_paths(paths);
                     (
                         crate::music::MediaImport::read(videos, cache.as_deref()),
                         folders,
@@ -1443,12 +1520,7 @@ impl Flick {
         self.resolving = true;
         self.pending_torrent = None;
         self.error = None;
-        if self.view == View::Player {
-            self.persist();
-            self.property("pause", "yes", cx);
-        }
-        self.view = View::Library;
-        self.set_page(Page::Downloads);
+        self.show_downloads(cx);
         self.send(ServiceCommand::Resolve(input), cx);
     }
 
@@ -1700,7 +1772,6 @@ impl Flick {
                 .into(),
             ),
         });
-        let cache = super::thumbnail_cache();
         cx.spawn_in(window, async move |this, cx| {
             let result = receiver.await;
             match result {
@@ -1711,30 +1782,7 @@ impl Flick {
                     });
                 }
                 Ok(Ok(Some(paths))) if !share && !folder => {
-                    let (torrents, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| {
-                        path.extension().is_some_and(|v| v.eq_ignore_ascii_case("torrent"))
-                    });
-                    // Only torrents is no video import, as when they're dropped:
-                    // it leaves the last import's result alone.
-                    let importing = !videos.is_empty();
-                    if importing {
-                        let _ = this.update_in(cx, |this, _, cx| this.begin_import(None, cx));
-                    }
-                    let (media, errors) = cx.background_executor()
-                        .spawn(async move {
-                            let (paths, errors) = validate_library_files(videos);
-                            (crate::music::MediaImport::read(paths, cache.as_deref()), errors)
-                        }).await;
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        let counts = (media.len(), errors.len(), torrents.len());
-                        let added = this.add_imported(media, cx);
-                        this.resolve_imported_torrents(torrents, errors, cx);
-                        this.persist();
-                        let (found, errors, torrents) = counts;
-                        if importing {
-                            this.finish_import(ImportOutcome::of(found, added, None, errors, torrents), cx);
-                        }
-                    });
+                    let _ = this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx));
                 }
                 result => {
                     let _ = this.update_in(cx, |this, window, cx| match result {
@@ -1841,35 +1889,73 @@ impl Flick {
                 })))
     }
 
+    pub(super) fn file_choice(
+        &self,
+        id: ElementId,
+        (name, note): (String, Option<String>),
+        size: String,
+        checked: bool,
+        cx: &Context<Self>,
+        toggle: impl Fn(&mut Self) + 'static,
+    ) -> AnyElement {
+        let t = cx.theme();
+        let a11y = if note.is_some() {
+            A11y::new(id.clone(), A11yRole::Toggle, format!("{name} {size}"))
+        } else {
+            A11y::new(id.clone(), A11yRole::Toggle, &name).help(size.clone())
+        };
+        let el = h_flex()
+            .id(id.clone())
+            .relative()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .hover(|s| s.bg(t.selection))
+            .child(checkbox(t, checked))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(div().overflow_hidden().whitespace_nowrap().child(name))
+                    .when_some(note, |d, note| {
+                        d.child(
+                            div()
+                                .text_size(t.font(12.))
+                                .text_color(t.muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(note),
+                        )
+                    }),
+            )
+            .child(div().text_color(t.muted).child(size))
+            .a11y_click(
+                a11y.checked(checked).focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    toggle(this);
+                    cx.notify();
+                }),
+            );
+        self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
+            .into_any_element()
+    }
+
     pub(super) fn choose_download_folder(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr("Download to folder").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let picked = receiver.await;
-            if matches!(picked, Err(_) | Ok(Err(_))) {
-                let _ = this.update(cx, |this, cx| {
-                    this.error = Some(tr("The file picker could not open.").into());
-                    cx.notify();
+        self.pick_one(
+            false,
+            true,
+            tr("Download to folder"),
+            window,
+            cx,
+            |this, path, _, cx| {
+                this.folder_field.update(cx, |field, cx| {
+                    field.set_value(path.to_string_lossy().into_owned(), cx)
                 });
-                return;
-            }
-            if let Ok(Ok(Some(paths))) = picked
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update_in(cx, |this, _, cx| {
-                    this.folder_field.update(cx, |field, cx| {
-                        field.set_value(path.to_string_lossy().into_owned(), cx)
-                    });
-                    this.download_folder = path;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+                this.download_folder = path;
+                cx.notify();
+            },
+        );
     }
 
     fn page_actions(&self) -> Vec<(&'static str, &'static str, Control)> {
@@ -2113,55 +2199,27 @@ impl Flick {
                     )
                     .into_any_element()
             }
-            // Cloudflare's dashboard: a full-height Kumo sidebar, then a
-            // breadcrumb bar with search over the page.
-            Style::Cloudflare => {
-                let topbar = div()
+            Style::Cloudflare | Style::Vercel | Style::PostHog => {
+                let (bar, search_width) = match t.style {
+                    Style::Cloudflare => (div().px_6().gap_3(), 280.),
+                    Style::Vercel => (div().px_4().gap_3().bg(t.chrome), 260.),
+                    _ => (div().px_4().gap_2(), 240.),
+                };
+                let topbar = bar
                     .id("toolbar")
                     .flex()
                     .items_center()
                     .flex_none()
                     .h(px(t.titlebar_height))
-                    .px_6()
-                    .gap_3()
                     .border_b_1()
                     .border_color(t.border)
                     .child(self.breadcrumbs(&t, cx))
                     .child(div().flex_1())
-                    .child(self.search_field(window, cx).w(t.font(280.)).flex_shrink())
-                    .when_some(controls, |d, c| d.child(c));
-                h_flex()
-                    .size_full()
-                    .items_start()
-                    .bg(t.window)
-                    .child(self.sidebar(None, cx))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .child(self.titlebar_area(topbar, cx))
-                            .child(body),
+                        self.search_field(window, cx)
+                            .w(t.font(search_width))
+                            .flex_shrink(),
                     )
-                    .into_any_element()
-            }
-            // Vercel's dashboard: a background-100 sidebar and header, with
-            // pages on background-200.
-            Style::Vercel => {
-                let topbar = div()
-                    .id("toolbar")
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .h(px(t.titlebar_height))
-                    .px_4()
-                    .gap_3()
-                    .bg(t.chrome)
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(self.breadcrumbs(&t, cx))
-                    .child(div().flex_1())
-                    .child(self.search_field(window, cx).w(t.font(260.)).flex_shrink())
                     .when_some(controls, |d, c| d.child(c));
                 h_flex()
                     .size_full()
@@ -2223,38 +2281,6 @@ impl Flick {
                                     .child(self.titlebar_area(header, cx))
                                     .child(body),
                             ),
-                    )
-                    .into_any_element()
-            }
-            // PostHog: the navigation bar, then a scene header holding the
-            // breadcrumbs over the scene.
-            Style::PostHog => {
-                let header = div()
-                    .id("toolbar")
-                    .flex()
-                    .items_center()
-                    .flex_none()
-                    .h(px(t.titlebar_height))
-                    .px_4()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(self.breadcrumbs(&t, cx))
-                    .child(div().flex_1())
-                    .child(self.search_field(window, cx).w(t.font(240.)).flex_shrink())
-                    .when_some(controls, |d, c| d.child(c));
-                h_flex()
-                    .size_full()
-                    .items_start()
-                    .bg(t.window)
-                    .child(self.sidebar(None, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .child(self.titlebar_area(header, cx))
-                            .child(body),
                     )
                     .into_any_element()
             }
@@ -3481,17 +3507,7 @@ impl Flick {
             return None;
         }
         let t = cx.theme().clone();
-        let heading = |text: &'static str| {
-            div()
-                .px_2()
-                .pt_2()
-                .pb_1()
-                .text_size(t.font(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.muted)
-                .child(text)
-                .into_any_element()
-        };
+        let heading = |text| result_heading(&t, text).into_any_element();
         let note = |text: SharedString, color: Rgba| {
             div()
                 .px_2()
@@ -3501,17 +3517,7 @@ impl Flick {
                 .child(text)
                 .into_any_element()
         };
-        let tile = |name: &'static str| {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.))
-                .rounded(px(6.))
-                .bg(t.control)
-                .child(icon(name, 16., t.text))
-        };
+        let tile = |name| result_tile(&t, name);
         // Children of the list, and which of them are rows, so arrow keys
         // can scroll the focused row into view.
         let mut entries: Vec<AnyElement> = Vec::new();
@@ -3776,22 +3782,7 @@ impl Flick {
                 }),
             )
             .child(leading)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(div().overflow_hidden().whitespace_nowrap().child(title))
-                    .when_some(detail, |d, detail| {
-                        d.child(
-                            div()
-                                .text_size(t.font(12.))
-                                .text_color(t.muted)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(detail),
-                        )
-                    }),
-            )
+            .child(result_text(t, title, detail))
             .child(
                 div()
                     .flex_none()
@@ -3913,14 +3904,24 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let card = video_id(section, &path);
-        let key_card = card.clone();
-        let key_path = path.clone();
+        self.with_menu_triggers(el, cx, move |this, position, window, cx| {
+            this.open_card_menu(path.clone(), card.clone(), position, window, cx);
+        })
+    }
+
+    pub(super) fn with_menu_triggers(
+        &self,
+        el: Stateful<Div>,
+        cx: &Context<Self>,
+        open: impl Fn(&mut Self, gpui::Point<Pixels>, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        let mouse_open = open.clone();
         el.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.keyboard_nav = false;
-                this.open_card_menu(path.clone(), card.clone(), e.position, window, cx);
+                mouse_open(this, e.position, window, cx);
             }),
         )
         .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
@@ -3929,7 +3930,7 @@ impl Flick {
                 cx.stop_propagation();
                 let bounds = this.focused_card.get();
                 let position = point(bounds.left() + px(12.), bounds.top() + px(24.));
-                this.open_card_menu(key_path.clone(), key_card.clone(), position, window, cx);
+                open(this, position, window, cx);
             }
         }))
     }
@@ -4348,47 +4349,9 @@ impl Flick {
                 .when_some(kept.filter(|_| width >= 120.), |d, kept| {
                     d.child(super::remote_library_ui::corner_badge(t, kept).left(px(6.)))
                 })
-                .child(if t.style == Style::Mac {
-                    grid_hover_ring(t, group_name.clone())
-                } else {
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgba(0x00000059))
-                        .opacity(0.)
-                        .group_hover(group_name.clone(), |s| s.opacity(1.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(44.))
-                                .rounded_full()
-                                .bg(rgba(0xffffff33))
-                                .child(icon("play", 22., rgb(0xffffff))),
-                        )
-                })
+                .child(hover_play(t, group_name.clone()))
                 .when_some(progress, |d, progress| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(8.))
-                            .right(px(8.))
-                            .bottom(px(8.))
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(rgba(0xffffff4d))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(progress))
-                                    .rounded_full()
-                                    .bg(t.accent),
-                            ),
-                    )
+                    d.child(poster_progress(t, progress))
                 })
                 // macOS: the card's actions behind one glass More button
                 // over the badge corner, shown on hover or keyboard focus.
@@ -4744,6 +4707,36 @@ impl Flick {
     }
 
     /// One scroll owner per page; only GPUI's requested rows create cards or images.
+    fn poster_list(
+        &self,
+        (id, label): (&'static str, &str),
+        rows: usize,
+        height: Pixels,
+        scroll: UniformListScrollHandle,
+        cx: &Context<Self>,
+        draw: impl Fn(&Self, usize, &Context<Self>) -> Div + 'static,
+    ) -> AnyElement {
+        let entity = cx.entity().downgrade();
+        let measure = first_visible_row(&scroll, height, rows);
+        let viewport =
+            A11y::new(id, A11yRole::ScrollArea, label).scrolling(&scroll.0.borrow().base_handle);
+        uniform_list(id, rows, move |range, _, cx| {
+            let Some(entity) = entity.upgrade() else {
+                return Vec::new();
+            };
+            entity.update(cx, |this, cx| {
+                this.library_ui_state.begin_visible_posters();
+                range.map(|index| draw(this, index, cx)).collect()
+            })
+        })
+        .with_width_from_item(Some(measure))
+        .track_scroll(scroll)
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .a11y_scope(viewport)
+    }
+
     fn virtual_videos(
         &self,
         section: &'static str,
@@ -4757,7 +4750,7 @@ impl Flick {
         let scroll = self.library_ui_state.scroll(section);
         let scrolled = list_scrolled(&scroll);
         self.register_video_section(section, paths.clone(), columns, scroll.clone());
-        let entity = cx.entity().downgrade();
+
         // Below each poster: the title, detail, and action buttons, or the
         // title row with its More button and the detail.
         let text = if more_menu(cx.theme()) { 60. } else { 104. };
@@ -4766,52 +4759,41 @@ impl Flick {
         } else {
             px((width * 9. / 16.).round() + 16.) + cx.theme().font(text)
         };
-        let measure = first_visible_row(&scroll, row_height, count.div_ceil(columns));
-        let viewport = A11y::new(section, A11yRole::ScrollArea, self.page.title())
-            .scrolling(&scroll.0.borrow().base_handle);
-        let list = uniform_list(section, count.div_ceil(columns), move |range, _, cx| {
-            let Some(entity) = entity.upgrade() else {
-                return Vec::new();
-            };
-            entity.update(cx, |this, cx| {
-                this.library_ui_state.begin_visible_posters();
-                range
-                    .map(|row_index| {
-                        let mut row = h_flex()
-                            .items_start()
-                            .gap(px(16.))
-                            .h(row_height)
-                            .w_full()
-                            .px(px(RING_INSET));
-                        for index in grid_row_range(row_index, columns, count) {
-                            let path = &paths[index];
-                            let Some(video) = this.store.data.video(path) else {
-                                continue;
-                            };
-                            row = row.child(if list {
-                                this.video_row((section, index), count, path, &video.title, cx)
-                            } else {
-                                this.video_card(
-                                    (section, index),
-                                    (columns, count),
-                                    path,
-                                    &video.title,
-                                    width,
-                                    cx,
-                                )
-                            });
-                        }
-                        row
-                    })
-                    .collect()
-            })
-        })
-        .with_width_from_item(Some(measure))
-        .track_scroll(scroll)
-        .flex_1()
-        .min_h(px(0.))
-        .w_full()
-        .a11y_scope(viewport);
+
+        let list = self.poster_list(
+            (section, self.page.title()),
+            count.div_ceil(columns),
+            row_height,
+            scroll,
+            cx,
+            move |this, row_index, cx| {
+                let mut row = h_flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .h(row_height)
+                    .w_full()
+                    .px(px(RING_INSET));
+                for index in grid_row_range(row_index, columns, count) {
+                    let path = &paths[index];
+                    let Some(video) = this.store.data.video(path) else {
+                        continue;
+                    };
+                    row = row.child(if list {
+                        this.video_row((section, index), count, path, &video.title, cx)
+                    } else {
+                        this.video_card(
+                            (section, index),
+                            (columns, count),
+                            path,
+                            &video.title,
+                            width,
+                            cx,
+                        )
+                    });
+                }
+                row
+            },
+        );
         with_list_edge(cx.theme(), list, scrolled)
     }
 
@@ -4820,17 +4802,16 @@ impl Flick {
         let t = cx.theme().clone();
         let gap = 16.;
         let mut page = v_flex().w_full().children(self.remote_notice(cx));
-        let (continue_cols, _) = columns(width, 220., gap);
         let (cols, card) = columns(width, 220., gap);
         // Remote entries get their own row so local order is unchanged;
         // local history has no timestamps to interleave them by.
-        let remote_continuing = self.remote_continue_cards("", cols, (cols, card), cx);
+        let remote_continuing = self.remote_continue_cards((cols, card), cx);
         let continuing = self
             .store
             .data
             .continue_watching()
             .filter(|v| self.store.data.normalized_recent_title(&v.path).is_some())
-            .take(continue_cols)
+            .take(cols)
             .collect::<Vec<_>>();
         if !continuing.is_empty() || !remote_continuing.is_empty() {
             let shown = continuing.len();
@@ -4842,7 +4823,6 @@ impl Flick {
             );
             let cards = continuing
                 .into_iter()
-                .take(cols)
                 .enumerate()
                 .map(|(i, v)| {
                     self.video_card(("continue", i), (cols, shown), &v.path, &v.title, card, cx)
@@ -4857,7 +4837,7 @@ impl Flick {
                 })
                 .child(div().h(px(28.)));
         }
-        let remote = self.remote_sections(width, "", cx);
+        let remote = self.remote_sections(width, cx);
         if self.store.data.library.is_empty() && !self.store.data.remote.servers.is_empty() {
             // Only remote libraries: no empty local section above them.
             return page.children(remote);
@@ -5072,43 +5052,31 @@ impl Flick {
                 (cached.episodes.clone(), cached.paths.clone())
             };
             self.register_video_section("episode", paths, 1, scroll.clone());
-            let entity = cx.entity().downgrade();
-            let measure = first_visible_row(&scroll, t.font(88.), count);
-            let viewport = A11y::new("episode-list", A11yRole::ScrollArea, &show.title)
-                .scrolling(&scroll.0.borrow().base_handle);
+
             let scrolled = list_scrolled(&scroll);
-            let list = uniform_list("episode-list", count, move |range, _, cx| {
-                let Some(entity) = entity.upgrade() else {
-                    return Vec::new();
-                };
-                entity.update(cx, |this, cx| {
-                    this.library_ui_state.begin_visible_posters();
-                    range
-                        .map(|index| {
-                            let (episode, path) = &episodes[index];
-                            let title = trf(
-                                "Season {0} · {1} · {2}",
-                                &[
-                                    &episode.season,
-                                    &episode.label(),
-                                    &crate::model::file_title(path),
-                                ],
-                            );
-                            div()
-                                .h(cx.theme().font(88.))
-                                .w_full()
-                                .px(px(RING_INSET))
-                                .child(this.video_row(("episode", index), count, path, &title, cx))
-                        })
-                        .collect()
-                })
-            })
-            .with_width_from_item(Some(measure))
-            .track_scroll(scroll)
-            .flex_1()
-            .min_h(px(0.))
-            .w_full()
-            .a11y_scope(viewport);
+            let list = self.poster_list(
+                ("episode-list", &show.title),
+                count,
+                t.font(88.),
+                scroll,
+                cx,
+                move |this, index, cx| {
+                    let (episode, path) = &episodes[index];
+                    let title = trf(
+                        "Season {0} · {1} · {2}",
+                        &[
+                            &episode.season,
+                            &episode.label(),
+                            &crate::model::file_title(path),
+                        ],
+                    );
+                    div()
+                        .h(cx.theme().font(88.))
+                        .w_full()
+                        .px(px(RING_INSET))
+                        .child(this.video_row(("episode", index), count, path, &title, cx))
+                },
+            );
             page = page.child(with_list_edge(&t, list, scrolled));
             return page;
         }
@@ -5122,53 +5090,35 @@ impl Flick {
         let scrolled = list_scrolled(&scroll);
         self.library_ui_state
             .register("show", show_ids, cols, scroll.clone());
-        let entity = cx.entity().downgrade();
-        let measure = first_visible_row(
-            &scroll,
-            px((card * 9. / 16.).round() + gap) + t.font(68.),
-            count.div_ceil(cols),
-        );
-        let viewport = A11y::new("shows-grid", A11yRole::ScrollArea, self.page.title())
-            .scrolling(&scroll.0.borrow().base_handle);
+
         let edge = scroll_edge(&t, t.window, scrolled);
         v_flex()
             .flex_1()
             .min_h(px(0.))
             .w_full()
             .relative()
-            .child(
-                uniform_list("shows-grid", count.div_ceil(cols), move |range, _, cx| {
-                    let Some(entity) = entity.upgrade() else {
-                        return Vec::new();
-                    };
-                    entity.update(cx, |this, cx| {
-                        this.library_ui_state.begin_visible_posters();
-                        range
-                            .map(|row| {
-                                h_flex()
-                                    .items_start()
-                                    .gap(px(gap))
-                                    .w_full()
-                                    .px(px(RING_INSET))
-                                    .h(px((card * 9. / 16.).round() + gap) + cx.theme().font(68.))
-                                    .children(grid_row_range(row, cols, count).filter_map(
-                                        |index| {
-                                            this.store.data.shows().get(shows[index]).map(|show| {
-                                                this.show_card(index, (cols, count), show, card, cx)
-                                            })
-                                        },
-                                    ))
-                            })
-                            .collect()
-                    })
-                })
-                .with_width_from_item(Some(measure))
-                .track_scroll(scroll)
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .a11y_scope(viewport),
-            )
+            .child(self.poster_list(
+                ("shows-grid", self.page.title()),
+                count.div_ceil(cols),
+                px((card * 9. / 16.).round() + gap) + t.font(68.),
+                scroll,
+                cx,
+                move |this, row, cx| {
+                    h_flex()
+                        .items_start()
+                        .gap(px(gap))
+                        .w_full()
+                        .px(px(RING_INSET))
+                        .h(px((card * 9. / 16.).round() + gap) + cx.theme().font(68.))
+                        .children(grid_row_range(row, cols, count).filter_map(|index| {
+                            this.store
+                                .data
+                                .shows()
+                                .get(shows[index])
+                                .map(|show| this.show_card(index, (cols, count), show, card, cx))
+                        }))
+                },
+            ))
             // Over the list, so it fades under the controls above it.
             .children(edge)
     }
@@ -5320,47 +5270,27 @@ impl Flick {
         let scroll = self.library_ui_state.scroll("history");
         let edge = scroll_edge(&t, t.window, list_scrolled(&scroll));
         self.register_video_section("history", paths.clone(), 1, scroll.clone());
-        let entity = cx.entity().downgrade();
-        let measure = first_visible_row(&scroll, t.font(88.), count);
-        let viewport = A11y::new("history-list", A11yRole::ScrollArea, self.page.title())
-            .scrolling(&scroll.0.borrow().base_handle);
+
         v_flex()
             .flex_1()
             .min_h(px(0.))
             .w_full()
             .relative()
-            .child(
-                uniform_list("history-list", count, move |range, _, cx| {
-                    let Some(entity) = entity.upgrade() else {
-                        return Vec::new();
+            .child(self.poster_list(
+                ("history-list", self.page.title()),
+                count,
+                t.font(88.),
+                scroll,
+                cx,
+                move |this, index, cx| {
+                    let path = &paths[index];
+                    let row = div().h(cx.theme().font(88.)).w_full().px(px(RING_INSET));
+                    let Some(video) = this.store.data.recent_file(path) else {
+                        return row;
                     };
-                    entity.update(cx, |this, cx| {
-                        this.library_ui_state.begin_visible_posters();
-                        range
-                            .map(|index| {
-                                let path = &paths[index];
-                                let row = div().h(cx.theme().font(88.)).w_full().px(px(RING_INSET));
-                                let Some(video) = this.store.data.recent_file(path) else {
-                                    return row;
-                                };
-                                row.child(this.video_row(
-                                    ("history", index),
-                                    count,
-                                    path,
-                                    &video.title,
-                                    cx,
-                                ))
-                            })
-                            .collect()
-                    })
-                })
-                .with_width_from_item(Some(measure))
-                .track_scroll(scroll)
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .a11y_scope(viewport),
-            )
+                    row.child(this.video_row(("history", index), count, path, &video.title, cx))
+                },
+            ))
             // Over the list, so it fades under the controls above it.
             .children(edge)
     }
@@ -5897,41 +5827,27 @@ impl Flick {
                 && flick_core::library::is_video(&file.path)
         });
         let mut actions = h_flex().flex_wrap().gap_2();
-        if let Some(file) = playable {
-            let path = file.path.clone();
-            let infohash = id.clone();
-            let index = file.index;
-            actions = actions.child(self.button(
-                SharedString::from(format!("play-{id}")),
-                Some("play"),
-                tr("Play"),
-                false,
-                cx,
-                move |this, w, cx| {
-                    this.store
-                        .data
-                        .restore_torrent_video(&path, &infohash, index);
-                    this.open(path.clone(), this.chosen_by, w, cx);
-                },
-            ));
-        }
-        // A video still downloading plays from verified pieces, fetching
-        // those near the playhead first.
-        let streamable = download.files.iter().find(|file| {
-            playable.is_none()
-                && file.selected
-                && file.verified_bytes < file.length
-                && download.state == TransferState::Downloading
-                && flick_core::library::is_video(&file.path)
+        let choice = playable.map(|file| ("play", tr("Play"), file)).or_else(|| {
+            // A partial video plays from verified pieces near the playhead.
+            download
+                .files
+                .iter()
+                .find(|file| {
+                    file.selected
+                        && file.verified_bytes < file.length
+                        && download.state == TransferState::Downloading
+                        && flick_core::library::is_video(&file.path)
+                })
+                .map(|file| ("watch", tr("Watch Now"), file))
         });
-        if let Some(file) = streamable {
+        if let Some((verb, label, file)) = choice {
             let path = file.path.clone();
             let infohash = id.clone();
             let index = file.index;
             actions = actions.child(self.button(
-                SharedString::from(format!("watch-{id}")),
+                SharedString::from(format!("{verb}-{id}")),
                 Some("play"),
-                tr("Watch Now"),
+                label,
                 false,
                 cx,
                 move |this, w, cx| {
@@ -6418,45 +6334,18 @@ impl Flick {
         .into_any_element()]);
         for file in &torrent.files {
             let index = file.index;
-            let id = ElementId::from(("torrent-file", index));
-            let el = h_flex()
-                .id(id.clone())
-                .relative()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .cursor_pointer()
-                .hover(|s| s.bg(t.selection))
-                .child(checkbox(&t, self.selected_files.contains(&index)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(file.relative_path.to_string_lossy().into_owned()),
-                )
-                .child(div().text_color(t.muted).child(format_bytes(file.length)))
-                .a11y_click(
-                    A11y::new(
-                        id.clone(),
-                        A11yRole::Toggle,
-                        file.relative_path.to_string_lossy(),
-                    )
-                    .checked(self.selected_files.contains(&index))
-                    .help(format_bytes(file.length))
-                    .focus(self.control_handle(&id, cx)),
-                    cx.listener(move |this, _, _, cx| {
-                        if !this.selected_files.remove(&index) {
-                            this.selected_files.insert(index);
-                        }
-                        cx.notify();
-                    }),
-                );
-            rows.push(
-                self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
-                    .into_any_element(),
-            );
+            rows.push(self.file_choice(
+                ("torrent-file", index).into(),
+                (file.relative_path.to_string_lossy().into_owned(), None),
+                format_bytes(file.length),
+                self.selected_files.contains(&index),
+                cx,
+                move |this| {
+                    if !this.selected_files.remove(&index) {
+                        this.selected_files.insert(index);
+                    }
+                },
+            ));
         }
         rows.push(
             v_flex()
@@ -7692,10 +7581,10 @@ mod tests {
 
     use super::{
         CardActions, FocusSlot, GridStep, LibraryUiState, Online, POSTER_CACHE_CAPACITY, PosterLru,
-        Style, Theme, VideoFilter, action_id, card_actions, card_tab_target, first_visible_row,
-        grid_row_range, more_menu, more_revealed, online_state, poster_more_glass, reveal_on_hover,
-        scroll_key_offset, search_menu_online, search_menu_step, submitted, tab_target,
-        validate_library_files, video_id,
+        Style, Theme, VideoFilter, action_id, card_actions, card_tab_target, collect_library_paths,
+        first_visible_row, grid_row_range, more_menu, more_revealed, online_state,
+        poster_more_glass, reveal_on_hover, scroll_key_offset, search_menu_online,
+        search_menu_step, submitted, tab_target, video_id,
     };
     use gpui::{Styled, div};
 
@@ -8051,8 +7940,9 @@ mod tests {
         for path in [&first, &second, &invalid] {
             std::fs::write(path, b"local import fixture").unwrap();
         }
-        let (videos, errors) =
-            validate_library_files(vec![second.clone(), invalid, first.clone(), missing]);
+        let (videos, folders, torrents, errors) =
+            collect_library_paths(vec![second.clone(), invalid, first.clone(), missing]);
+        assert!(folders.is_empty() && torrents.is_empty());
         assert_eq!(
             videos,
             vec![

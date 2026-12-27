@@ -1799,36 +1799,30 @@ impl Flick {
             }
         };
         let knob = match style {
-            Style::Mac => Some(on_hover(round(12., rgb(ON_VIDEO))).into_any_element()),
-            Style::Windows => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(18.))
-                    .rounded_full()
-                    .bg(rgb(0x454545))
-                    .child(div().size(px(10.)).rounded_full().bg(t.accent))
-                    .into_any_element(),
-            ),
-            Style::Gnome => Some(round(14., rgb(ON_VIDEO)).shadow_sm().into_any_element()),
-            Style::Cloudflare | Style::Vercel => Some(
-                on_hover(
-                    round(12., rgb(0xffffff))
-                        .border_1()
-                        .border_color(t.border)
-                        .shadow_sm(),
-                )
+            Style::Mac => on_hover(round(12., rgb(ON_VIDEO))).into_any_element(),
+            Style::Windows => div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.))
+                .rounded_full()
+                .bg(rgb(0x454545))
+                .child(div().size(px(10.)).rounded_full().bg(t.accent))
                 .into_any_element(),
-            ),
-            Style::Linear => Some(round(10., rgb(0xffffff)).shadow_sm().into_any_element()),
+            Style::Gnome => round(14., rgb(ON_VIDEO)).shadow_sm().into_any_element(),
+            Style::Cloudflare | Style::Vercel => on_hover(
+                round(12., rgb(0xffffff))
+                    .border_1()
+                    .border_color(t.border)
+                    .shadow_sm(),
+            )
+            .into_any_element(),
+            Style::Linear => round(10., rgb(0xffffff)).shadow_sm().into_any_element(),
             // PostHog's seekbar thumb: 15 px of accent in a surface ring.
-            Style::PostHog => Some(
-                round(15., t.accent)
-                    .border_2()
-                    .border_color(t.surface)
-                    .into_any_element(),
-            ),
+            Style::PostHog => round(15., t.accent)
+                .border_2()
+                .border_color(t.surface)
+                .into_any_element(),
         };
         let knob_size = match style {
             Style::Mac | Style::Cloudflare | Style::Vercel => 12.,
@@ -1904,16 +1898,14 @@ impl Flick {
                     .child(div().w(relative(progress)).h_full().rounded_full().bg(fill))
                     .children(chapters)
                     .children(loop_span)
-                    .when_some(knob, |d, knob| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(track / 2. - knob_size / 2.))
-                                .left(relative(progress))
-                                .ml(px(-knob_size / 2.))
-                                .child(knob),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(track / 2. - knob_size / 2.))
+                            .left(relative(progress))
+                            .ml(px(-knob_size / 2.))
+                            .child(knob),
+                    ),
             )
             .when(live, |d| {
                 d.a11y(

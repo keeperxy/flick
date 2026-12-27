@@ -17,51 +17,6 @@ use gpui::{
     ScrollWheelEvent, Subscription, anchored, point,
 };
 
-/// An opacity heading somewhere, timed from explicit instants so its
-/// reversals can be tested. It can turn around mid-flight from wherever it
-/// is, like [`motion::Fade`].
-#[derive(Clone, Copy, Debug)]
-struct Level {
-    from: f32,
-    to: f32,
-    start: Instant,
-    duration: Duration,
-}
-
-impl Level {
-    fn at(value: f32, now: Instant) -> Self {
-        Self {
-            from: value,
-            to: value,
-            start: now,
-            duration: Duration::from_millis(1),
-        }
-    }
-
-    fn value(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
-        let t = (elapsed / self.duration.as_secs_f32().max(f32::EPSILON)).min(1.);
-        self.from + (self.to - self.from) * motion::ease_out()(t)
-    }
-
-    fn running(&self, now: Instant) -> bool {
-        self.from != self.to && now.saturating_duration_since(self.start) < self.duration
-    }
-
-    /// Heads for `to` from where it is now, so turning around never blinks.
-    fn retarget(&mut self, to: f32, duration: Duration, now: Instant) {
-        if self.to == to {
-            return;
-        }
-        *self = Self {
-            from: self.value(now),
-            to,
-            start: now,
-            duration,
-        };
-    }
-}
-
 /// The status toast: one at a time. Its opacity is kept here rather than in
 /// an animation ID, so a message arriving while the last one fades out
 /// turns the fade around from where it is instead of blinking to nothing.
@@ -69,7 +24,7 @@ impl Level {
 pub(super) struct Toast {
     /// What it says. Kept while it fades out after its message ended.
     text: Option<SharedString>,
-    level: Level,
+    level: motion::Fade,
     /// The entrance slides as well as fades: a toast appearing from nothing
     /// in the library. Turning a fade-out around doesn't slide.
     slide: bool,
@@ -79,7 +34,7 @@ impl Default for Toast {
     fn default() -> Self {
         Self {
             text: None,
-            level: Level::at(0., Instant::now()),
+            level: motion::Fade::at(0.),
             slide: false,
         }
     }
@@ -114,38 +69,38 @@ impl Toast {
         if reduce_motion {
             self.slide = false;
             self.text = status.cloned();
-            self.level = Level::at(if status.is_some() { 1. } else { 0. }, now);
+            self.level = motion::Fade::at(if status.is_some() { 1. } else { 0. });
             return;
         }
         match status {
             Some(text) => {
                 self.text = Some(text.clone());
-                if self.level.to < 1. {
+                if self.level.target() < 1. {
                     // Hidden, or fading out.
                     if enter {
-                        self.slide = self.level.value(now) <= 0.;
-                        self.level.retarget(1., motion::NOTICE_IN, now);
+                        self.slide = self.level.value_at(now) <= 0.;
+                        self.level.retarget_at(1., motion::NOTICE_IN, false, now);
                     } else {
                         self.slide = false;
-                        self.level = Level::at(1., now);
+                        self.level = motion::Fade::at(1.);
                     }
-                } else if !enter && self.level.running(now) {
+                } else if !enter && self.level.running_at(now) {
                     self.slide = false;
-                    self.level = Level::at(1., now);
+                    self.level = motion::Fade::at(1.);
                 }
             }
-            None if self.level.to > 0. => {
+            None if self.level.target() > 0. => {
                 self.slide = false;
-                self.level.retarget(0., motion::NOTICE_OUT, now);
+                self.level.retarget_at(0., motion::NOTICE_OUT, false, now);
             }
-            None if !self.level.running(now) => self.text = None,
+            None if !self.level.running_at(now) => self.text = None,
             None => {}
         }
     }
 
     pub(super) fn view(&self, now: Instant) -> Option<ToastView<'_>> {
         let text = self.text.as_ref()?;
-        let opacity = self.level.value(now);
+        let opacity = self.level.value_at(now);
         Some(ToastView {
             text,
             opacity,
@@ -155,7 +110,7 @@ impl Toast {
 
     /// Still fading, or faded out and waiting for a frame to remove it.
     pub(super) fn needs_frame(&self, now: Instant) -> bool {
-        self.level.running(now) || (self.text.is_some() && self.level.to <= 0.)
+        self.level.running_at(now) || (self.text.is_some() && self.level.target() <= 0.)
     }
 }
 
@@ -259,7 +214,7 @@ pub(super) struct Dialog<V> {
     /// copy. It is kept here rather than in an animation ID, so a close
     /// during the entrance, or a reopen during the fade-out, turns around
     /// from where it is instead of jumping.
-    level: Level,
+    level: motion::Fade,
     /// Counts closings, so each fading copy is ended by its own timer.
     generation: u64,
 }
@@ -269,7 +224,7 @@ impl<V> Default for Dialog<V> {
         Self {
             current: None,
             closing: None,
-            level: Level::at(0., Instant::now()),
+            level: motion::Fade::at(0.),
             generation: 0,
         }
     }
@@ -291,7 +246,7 @@ impl<V: Clone> Dialog<V> {
             // Motion already running stops too.
             self.closing = None;
             let level = if self.current.is_some() { 1. } else { 0. };
-            self.level = Level::at(level, now);
+            self.level = motion::Fade::at(level);
         }
         match open {
             Some(view) => {
@@ -300,9 +255,9 @@ impl<V: Clone> Dialog<V> {
                     // new one replaces the copy and turns its fade around.
                     self.closing = None;
                     if animate {
-                        self.level.retarget(1., motion::DIALOG_IN, now);
+                        self.level.retarget_at(1., motion::DIALOG_IN, false, now);
                     } else {
-                        self.level = Level::at(1., now);
+                        self.level = motion::Fade::at(1.);
                     }
                 }
                 self.current = Some(view.clone());
@@ -311,13 +266,13 @@ impl<V: Clone> Dialog<V> {
             None => {
                 let last = self.current.take()?;
                 if !animate {
-                    self.level = Level::at(0., now);
+                    self.level = motion::Fade::at(0.);
                     return Some(DialogClosed::AtOnce);
                 }
                 self.generation += 1;
                 self.closing = Some((last, self.generation));
                 // From wherever its entrance had got to.
-                self.level.retarget(0., motion::DIALOG_OUT, now);
+                self.level.retarget_at(0., motion::DIALOG_OUT, false, now);
                 Some(DialogClosed::Fading(self.generation))
             }
         }
@@ -330,19 +285,19 @@ impl<V: Clone> Dialog<V> {
 
     /// How the open dialog is drawn.
     pub(super) fn motion(&self, now: Instant) -> DialogMotion {
-        DialogMotion::Open(self.level.value(now))
+        DialogMotion::Open(self.level.value_at(now))
     }
 
     /// The closed dialog still fading out, and how it is drawn.
     pub(super) fn closing(&self, now: Instant) -> Option<(&V, DialogMotion)> {
         self.closing
             .as_ref()
-            .map(|(view, _)| (view, DialogMotion::Closing(self.level.value(now))))
+            .map(|(view, _)| (view, DialogMotion::Closing(self.level.value_at(now))))
     }
 
     /// Still fading in or out: ask for another frame.
     pub(super) fn needs_frame(&self, now: Instant) -> bool {
-        self.level.running(now)
+        self.level.running_at(now)
     }
 
     /// Ends the closing phase `generation` started. True when it was still
@@ -844,8 +799,8 @@ impl Flick {
                         .child(t.case(label)),
                 ),
         );
-        let prompt = WhereProbeHovered {
-            probe: self.overlays.drop_probe.clone(),
+        let prompt = OverlayChild {
+            mode: OverlayMode::Hovered(self.overlays.drop_probe.clone()),
             child: Some(target.into_any_element()),
         };
         // GPUI redraws on every drag move and on the drop, but not when the
@@ -880,10 +835,12 @@ pub(super) fn under_trigger(
     panel: AnyElement,
 ) -> AnyElement {
     let mirrored = gpui::mirrored_layout();
-    UnderTrigger {
-        trigger,
-        fallback,
-        mirrored,
+    OverlayChild {
+        mode: OverlayMode::UnderTrigger {
+            trigger,
+            fallback,
+            mirrored,
+        },
         child: Some(
             anchored()
                 .anchor(if mirrored {
@@ -899,16 +856,21 @@ pub(super) fn under_trigger(
     .into_any_element()
 }
 
-/// See [`under_trigger`]. Its child is an `anchored()` with no position, so
-/// it anchors at its own origin, which this moves in prepaint.
-struct UnderTrigger {
-    trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
-    fallback: gpui::Point<Pixels>,
-    mirrored: bool,
+enum OverlayMode {
+    UnderTrigger {
+        trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+        fallback: gpui::Point<Pixels>,
+        mirrored: bool,
+    },
+    Hovered(Rc<Cell<Option<HitboxId>>>),
+}
+
+struct OverlayChild {
+    mode: OverlayMode,
     child: Option<AnyElement>,
 }
 
-impl IntoElement for UnderTrigger {
+impl IntoElement for OverlayChild {
     type Element = Self;
 
     fn into_element(self) -> Self::Element {
@@ -916,7 +878,7 @@ impl IntoElement for UnderTrigger {
     }
 }
 
-impl Element for UnderTrigger {
+impl Element for OverlayChild {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
 
@@ -948,12 +910,21 @@ impl Element for UnderTrigger {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        let OverlayMode::UnderTrigger {
+            trigger,
+            fallback,
+            mirrored,
+        } = &self.mode
+        else {
+            child.prepaint(window, cx);
+            return;
+        };
         // Window coordinates, so a client-side window frame doesn't shift
         // it. GPUI snaps only what overflows the window, so keep the margin
         // here when the buttons reach the window's edge.
         let width = window.viewport_size().width;
-        let corner = match self.trigger.get() {
-            Some(trigger) if self.mirrored => point(
+        let corner = match trigger.get() {
+            Some(trigger) if *mirrored => point(
                 trigger.left().max(px(PANEL_MARGIN)),
                 trigger.bottom() + px(PANEL_GAP),
             ),
@@ -961,8 +932,8 @@ impl Element for UnderTrigger {
                 trigger.right().min(width - px(PANEL_MARGIN)),
                 trigger.bottom() + px(PANEL_GAP),
             ),
-            None if self.mirrored => point(width - self.fallback.x, self.fallback.y),
-            None => self.fallback,
+            None if *mirrored => point(width - fallback.x, fallback.y),
+            None => *fallback,
         };
         window.with_element_offset(corner - bounds.origin, |window| child.prepaint(window, cx));
     }
@@ -977,72 +948,12 @@ impl Element for UnderTrigger {
         window: &mut Window,
         cx: &mut App,
     ) {
-        child.paint(window, cx);
-    }
-}
-
-/// Paints its child only while the probe's hit area is hovered. Hit
-/// testing for a frame runs between prepaint and paint, so the answer is
-/// this frame's. A pointer move that changes it redraws.
-struct WhereProbeHovered {
-    probe: Rc<Cell<Option<HitboxId>>>,
-    child: Option<AnyElement>,
-}
-
-impl IntoElement for WhereProbeHovered {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for WhereProbeHovered {
-    type RequestLayoutState = AnyElement;
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut child = self.child.take().expect("request_layout runs once");
-        (child.request_layout(window, cx), child)
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        child: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        child.prepaint(window, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        child: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let probe = self.probe.clone();
+        // Hit testing runs between prepaint and paint.
+        let OverlayMode::Hovered(probe) = &self.mode else {
+            child.paint(window, cx);
+            return;
+        };
+        let probe = probe.clone();
         let hovered = move |window: &Window| probe.get().is_some_and(|id| id.is_hovered(window));
         let shown = hovered(window);
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::i18n::{tr, trf};
 use crate::remote_client::Sheet;
-use gpui::{AnyElement, FontWeight, ScrollHandle, deferred};
+use gpui::{AnyElement, ScrollHandle, deferred};
 
 /// Library videos listed for typed text, before the online and command rows.
 const LIBRARY_MATCHES: usize = 6;
@@ -37,8 +37,7 @@ pub(super) struct Palette {
 #[derive(Debug, Default)]
 struct SearchSpinner {
     generation: u64,
-    started: Option<Instant>,
-    shown: Option<Instant>,
+    delay: crate::motion::Delayed,
     /// When the timer already scheduled wakes the palette.
     wake: Option<Instant>,
 }
@@ -47,33 +46,14 @@ impl SearchSpinner {
     /// Follows search `generation` for this frame: whether the spinner
     /// shows, and when that could next change by time alone.
     fn follow(&mut self, generation: u64, busy: bool, now: Instant) -> (bool, Option<Instant>) {
-        use crate::motion::{LOADING_DELAY, LOADING_MIN};
         if generation != self.generation {
             *self = Self {
                 generation,
                 ..Self::default()
             };
         }
-        if busy {
-            let started = *self.started.get_or_insert(now);
-            if self.shown.is_none() && now.saturating_duration_since(started) >= LOADING_DELAY {
-                self.shown = Some(now);
-            }
-        } else {
-            self.started = None;
-            if self
-                .shown
-                .is_some_and(|shown| now.saturating_duration_since(shown) >= LOADING_MIN)
-            {
-                self.shown = None;
-            }
-        }
-        let next = match (self.started, self.shown) {
-            (Some(started), None) => Some(started + LOADING_DELAY),
-            (None, Some(shown)) => Some(shown + LOADING_MIN),
-            _ => None,
-        };
-        (self.shown.is_some(), next)
+        let shown = self.delay.loading_at(busy, now);
+        (shown, self.delay.next_change())
     }
 
     /// Whether a wake at `at` still has to be scheduled. Notes it as
@@ -973,16 +953,8 @@ impl Flick {
         // A fixed height keeps the centered panel still while results change.
         let list_height = (f32::from(viewport.height) * 0.55).clamp(140., 480.);
 
-        let heading = |text: &'static str| {
-            div()
-                .px_2()
-                .pt_2()
-                .pb_1()
-                .text_size(t.font(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.muted)
-                .child(text)
-        };
+        use super::library_ui::{result_heading, result_text, result_tile};
+        let heading = |text| result_heading(&t, text);
         let keycap = |text: SharedString| {
             div()
                 .flex_none()
@@ -1068,15 +1040,7 @@ impl Flick {
             }
             let leading = match &item.action {
                 Action::Play(path) => self.poster(path, &item.title, 48., 27., 4., cx),
-                _ => div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.))
-                    .rounded(px(6.))
-                    .bg(t.control)
-                    .child(icon(item.icon, 16., t.text)),
+                _ => result_tile(&t, item.icon),
             };
             let row = h_flex()
                 .id(("palette-item", index))
@@ -1103,27 +1067,7 @@ impl Flick {
                     }),
                 )
                 .child(leading)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(item.title.clone()),
-                        )
-                        .when_some(item.detail.clone(), |d, detail| {
-                            d.child(
-                                div()
-                                    .text_size(t.font(12.))
-                                    .text_color(t.muted)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(detail),
-                            )
-                        }),
-                )
+                .child(result_text(&t, item.title.clone(), item.detail.clone()))
                 .children(item.keys.clone().map(keycap));
             list = list.child(row);
             child += 1;

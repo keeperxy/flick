@@ -333,13 +333,11 @@ impl Delayed {
     /// the indicator. It comes up once the work has lasted
     /// [`LOADING_DELAY`] and stays at least [`LOADING_MIN`].
     pub fn update(&mut self, busy: bool) -> bool {
-        self.update_at(
-            busy,
-            Instant::now(),
-            LOADING_DELAY,
-            LOADING_MIN,
-            Duration::ZERO,
-        )
+        self.loading_at(busy, Instant::now())
+    }
+
+    pub fn loading_at(&mut self, busy: bool, now: Instant) -> bool {
+        self.update_at(busy, now, LOADING_DELAY, LOADING_MIN, Duration::ZERO)
     }
 
     /// The same with its own delay, such as [`OPEN_DELAY`] for opening a
@@ -469,47 +467,17 @@ mod tests {
         let ms = Duration::from_millis;
         let mut loading = Delayed::default();
         // Fast work never shows the indicator.
-        assert!(!loading.update_at(true, t0, LOADING_DELAY, LOADING_MIN, Duration::ZERO));
+        assert!(!loading.loading_at(true, t0));
         assert!(loading.pending());
-        assert!(!loading.update_at(
-            false,
-            t0 + ms(100),
-            LOADING_DELAY,
-            LOADING_MIN,
-            Duration::ZERO
-        ));
+        assert!(!loading.loading_at(false, t0 + ms(100)));
         assert!(!loading.pending());
         // Slow work shows it after the delay...
-        assert!(!loading.update_at(
-            true,
-            t0 + ms(200),
-            LOADING_DELAY,
-            LOADING_MIN,
-            Duration::ZERO
-        ));
-        assert!(loading.update_at(
-            true,
-            t0 + ms(460),
-            LOADING_DELAY,
-            LOADING_MIN,
-            Duration::ZERO
-        ));
+        assert!(!loading.loading_at(true, t0 + ms(200)));
+        assert!(loading.loading_at(true, t0 + ms(460)));
         // ...and keeps it for the minimum even if the work ends right away.
-        assert!(loading.update_at(
-            false,
-            t0 + ms(500),
-            LOADING_DELAY,
-            LOADING_MIN,
-            Duration::ZERO
-        ));
+        assert!(loading.loading_at(false, t0 + ms(500)));
         assert!(loading.pending());
-        assert!(!loading.update_at(
-            false,
-            t0 + ms(870),
-            LOADING_DELAY,
-            LOADING_MIN,
-            Duration::ZERO
-        ));
+        assert!(!loading.loading_at(false, t0 + ms(870)));
         assert!(!loading.visible());
     }
 

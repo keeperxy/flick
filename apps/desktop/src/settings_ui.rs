@@ -19,6 +19,37 @@ use crate::{
 use gpui::{AnyElement, FontWeight, Rgba, hsla, linear_color_stop, linear_gradient};
 
 impl Flick {
+    fn color_dot(
+        &self,
+        id: ElementId,
+        name: &'static str,
+        ring: Option<Rgba>,
+        inner: Div,
+        cx: &Context<Self>,
+        apply: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let dot = div()
+            .id(id.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .rounded_full()
+            .border_2()
+            .border_color(ring.unwrap_or_else(|| rgba(0x00000000)))
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| Hint(name.into())).into())
+            .a11y_click(
+                A11y::new(id.clone(), A11yRole::Tab, name)
+                    .selected(ring.is_some())
+                    .focus(self.control_handle(&id, cx)),
+                cx.listener(move |this, _: &ClickEvent, window, cx| apply(this, window, cx)),
+            )
+            .child(inner);
+        self.focusable(dot, &id, Some(name.into()), 13., (0., 0.), cx)
+    }
+
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme().clone();
         let appearance = self.store.data.appearance.clone();
@@ -76,27 +107,11 @@ impl Flick {
             let selected = appearance.accent == color;
             let fill = color.map_or(style_accent, rgb);
             let id = ElementId::from(("accent", index));
-            let dot = div()
-                .id(id.clone())
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded_full()
-                .border_2()
-                .border_color(if selected { fill } else { rgba(0x00000000) })
-                .cursor_pointer()
-                .tooltip(move |_, cx| cx.new(|_| Hint(name.into())).into())
-                .a11y_click(
-                    A11y::new(id.clone(), A11yRole::Tab, name)
-                        .selected(selected)
-                        .focus(self.control_handle(&id, cx)),
-                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_appearance(|a| a.accent = color, window, cx)
-                    }),
-                )
-                .child(
+            dots = dots.child(
+                self.color_dot(
+                    id,
+                    name,
+                    selected.then_some(fill),
                     div()
                         .size(px(18.))
                         .rounded_full()
@@ -109,8 +124,10 @@ impl Flick {
                                 .justify_center()
                                 .child(div().size(px(6.)).rounded_full().bg(rgb(0xffffff)))
                         }),
-                );
-            dots = dots.child(self.focusable(dot, &id, Some(name.into()), 13., (0., 0.), cx));
+                    cx,
+                    move |this, window, cx| this.set_appearance(|a| a.accent = color, window, cx),
+                ),
+            );
         }
         let autohide = self.switch(
             "autohide",
@@ -218,46 +235,23 @@ impl Flick {
         let mut subtitle_color_dots = h_flex().gap_1p5();
         for (index, (name, color)) in subtitle_colors().into_iter().enumerate() {
             let id = ElementId::from(("subtitle-color", index));
-            let dot = div()
-                .id(id.clone())
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded_full()
-                .border_2()
-                .border_color(if subtitles.color == color {
-                    t.accent
-                } else {
-                    rgba(0x00000000)
-                })
-                .cursor_pointer()
-                .tooltip(move |_, cx| cx.new(|_| Hint(name.into())).into())
-                .a11y_click(
-                    A11y::new(id.clone(), A11yRole::Tab, name)
-                        .selected(subtitles.color == color)
-                        .focus(self.control_handle(&id, cx)),
-                    cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set_appearance(|a| a.subtitles.color = color, window, cx)
-                    }),
-                )
-                .child(
+            subtitle_color_dots = subtitle_color_dots.child(
+                self.color_dot(
+                    id,
+                    name,
+                    (subtitles.color == color).then_some(t.accent),
                     div()
                         .size(px(18.))
                         .rounded_full()
                         .bg(rgb(color))
                         .border_1()
                         .border_color(rgba(0x00000040)),
-                );
-            subtitle_color_dots = subtitle_color_dots.child(self.focusable(
-                dot,
-                &id,
-                Some(name.into()),
-                13.,
-                (0., 0.),
-                cx,
-            ));
+                    cx,
+                    move |this, window, cx| {
+                        this.set_appearance(|a| a.subtitles.color = color, window, cx)
+                    },
+                ),
+            );
         }
         let subtitle_background = self.segmented(
             "subtitle-background",

@@ -202,11 +202,23 @@ pub fn capture_devices_cached() -> Vec<crate::capture_mac::Device> {
 impl Flick {
     /// Asks for a disc, its folder, or an image, then plays it.
     pub(super) fn choose_disc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_one(true, true, tr("Open Disc"), window, cx, Self::open_disc);
+    }
+
+    pub(super) fn pick_one(
+        &self,
+        files: bool,
+        directories: bool,
+        prompt: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
+            files,
+            directories,
             multiple: false,
-            prompt: Some(tr("Open Disc").into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let picked = receiver.await;
@@ -220,7 +232,7 @@ impl Flick {
             if let Ok(Ok(Some(paths))) = picked
                 && let Some(path) = paths.into_iter().next()
             {
-                let _ = this.update_in(cx, |this, window, cx| this.open_disc(path, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| then(this, path, window, cx));
             }
         })
         .detach();

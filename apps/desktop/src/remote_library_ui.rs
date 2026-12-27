@@ -290,12 +290,11 @@ pub(super) struct RemoteMatch {
 }
 
 /// Groups a listing like the local Shows page: plain videos by title, then
-/// each show's episodes by season and number. Only matching videos appear,
-/// and empty groups are left out.
-pub(super) fn group_videos<'a>(library: &'a Library, query: &str) -> Vec<Group<'a>> {
+/// each show's episodes by season and number. Empty groups are left out.
+fn group_videos(library: &Library) -> Vec<Group<'_>> {
     let mut films = Vec::new();
     let mut shows: Vec<(String, String, Vec<&Video>)> = Vec::new();
-    for video in library.videos.iter().filter(|v| matches_query(v, query)) {
+    for video in &library.videos {
         match &video.episode {
             Some(episode) if !episode.show.trim().is_empty() => {
                 let key = episode.show.trim().to_lowercase();
@@ -1510,8 +1509,6 @@ impl Flick {
     /// Continue Watching cards for remote videos, newest first.
     pub(super) fn remote_continue_cards(
         &self,
-        query: &str,
-        limit: usize,
         (cols, width): (usize, f32),
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1529,12 +1526,11 @@ impl Flick {
                     .remote_resume_position(&entry.server, &entry.video)
                     > 0.
             })
-            .filter(|entry| query.is_empty() || entry.title.to_lowercase().contains(query))
             .filter_map(|entry| {
                 let server = servers.iter().find(|s| s.id == entry.server)?;
                 Some((entry, server))
             })
-            .take(limit)
+            .take(cols)
             .collect::<Vec<_>>();
         let grid = "continue-remote".to_owned();
         let ids = entries
@@ -1587,7 +1583,7 @@ impl Flick {
     /// One Home section per paired server: its name and status, then its
     /// videos grouped into plain videos and shows. A server with nothing to
     /// show is one offline row with Retry.
-    pub(super) fn remote_sections(&self, width: f32, query: &str, cx: &Context<Self>) -> Vec<Div> {
+    pub(super) fn remote_sections(&self, width: f32, cx: &Context<Self>) -> Vec<Div> {
         let t = cx.theme().clone();
         let gap = 16.;
         let (cols, card) = columns(width, 180., gap);
@@ -1596,11 +1592,8 @@ impl Flick {
             let groups = server
                 .listing
                 .as_deref()
-                .map(|listing| group_videos(listing, query))
+                .map(group_videos)
                 .unwrap_or_default();
-            if groups.is_empty() && !query.is_empty() {
-                continue;
-            }
             let expanded = self.remote_ui.expanded.contains(&server.id);
             let truncated = groups
                 .iter()
@@ -1617,34 +1610,36 @@ impl Flick {
                         .child(server.summary()),
                 )
                 .child(div().flex_1());
-            let wake = self.saved_server(&server.id).and_then(|saved| {
-                self.wake_button(
-                    SharedString::from(format!("remote-wake:{}", server.id)),
-                    saved,
-                    &server.status,
-                    cx,
-                )
-            });
+            let wake = || {
+                self.saved_server(&server.id).and_then(|saved| {
+                    self.wake_button(
+                        SharedString::from(format!("remote-wake:{}", server.id)),
+                        saved,
+                        &server.status,
+                        cx,
+                    )
+                })
+            };
             let woke = self.wake_line(&server.id, &server.status);
-            let id = server.id.clone();
+            let retry = || {
+                let id = server.id.clone();
+                self.button(
+                    SharedString::from(format!("remote-retry:{id}")),
+                    Some("rotate-cw"),
+                    tr("Retry"),
+                    false,
+                    cx,
+                    move |this, _, cx| {
+                        this.remote.refresh_server(&this.store.data, &id);
+                        cx.notify();
+                    },
+                )
+            };
             if unreachable(&server.status) && server.listing.is_some() {
-                if let Some(wake) = wake {
+                if let Some(wake) = wake() {
                     header = header.child(wake.mb_2());
                 }
-                header = header.child(
-                    self.button(
-                        SharedString::from(format!("remote-retry:{id}")),
-                        Some("rotate-cw"),
-                        tr("Retry"),
-                        false,
-                        cx,
-                        move |this, _, cx| {
-                            this.remote.refresh_server(&this.store.data, &id);
-                            cx.notify();
-                        },
-                    )
-                    .mb_2(),
-                );
+                header = header.child(retry().mb_2());
             }
             if truncated {
                 let id = server.id.clone();
@@ -1699,29 +1694,10 @@ impl Flick {
                 );
             }
             if server.listing.is_none() {
-                let id = server.id.clone();
-                let wake = self.saved_server(&server.id).and_then(|saved| {
-                    self.wake_button(
-                        SharedString::from(format!("remote-wake-offline:{}", server.id)),
-                        saved,
-                        &server.status,
-                        cx,
-                    )
-                });
                 section = section.child(
                     notice(&t, false, server.status.label())
-                        .children(wake)
-                        .child(self.button(
-                            SharedString::from(format!("remote-retry:{id}")),
-                            Some("rotate-cw"),
-                            tr("Retry"),
-                            false,
-                            cx,
-                            move |this, _, cx| {
-                                this.remote.refresh_server(&this.store.data, &id);
-                                cx.notify();
-                            },
-                        )),
+                        .children(wake())
+                        .child(retry()),
                 );
                 sections.push(section);
                 continue;
@@ -1875,47 +1851,9 @@ impl Flick {
                     .when_some(card.badge.filter(|_| width >= 120.), |d, badge| {
                         d.child(corner_badge(t, badge).right(px(6.)))
                     })
-                    .child(if t.style == Style::Mac {
-                        super::library_ui::grid_hover_ring(t, group_name.clone())
-                    } else {
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgba(0x00000059))
-                            .opacity(0.)
-                            .group_hover(group_name, |s| s.opacity(1.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(44.))
-                                    .rounded_full()
-                                    .bg(rgba(0xffffff33))
-                                    .child(icon("play", 22., rgb(0xffffff))),
-                            )
-                    })
+                    .child(super::library_ui::hover_play(t, group_name))
                     .when_some(card.progress, |d, progress| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(8.))
-                                .right(px(8.))
-                                .bottom(px(8.))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(rgba(0xffffff4d))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(progress))
-                                        .rounded_full()
-                                        .bg(t.accent),
-                                ),
-                        )
+                        d.child(super::library_ui::poster_progress(t, progress))
                     }),
             )
             .child(
@@ -1956,30 +1894,9 @@ impl Flick {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let (server, video) = (server.to_owned(), video.to_owned());
-        let (key_server, key_video) = (server.clone(), video.clone());
-        el.on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                this.keyboard_nav = false;
-                this.open_remote_card_menu(server.clone(), video.clone(), e.position, window, cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-            let key = crate::shortcuts::normalize(&e.keystroke);
-            if key == "shift-f10" || key == "menu" {
-                cx.stop_propagation();
-                let bounds = this.focused_card.get();
-                let position = gpui::point(bounds.left() + px(12.), bounds.top() + px(24.));
-                this.open_remote_card_menu(
-                    key_server.clone(),
-                    key_video.clone(),
-                    position,
-                    window,
-                    cx,
-                );
-            }
-        }))
+        self.with_menu_triggers(el, cx, move |this, position, window, cx| {
+            this.open_remote_card_menu(server.clone(), video.clone(), position, window, cx);
+        })
     }
 
     /// Arrow keys move between cards of one remote grid, as in local grids.
@@ -2480,16 +2397,6 @@ impl Flick {
         crate::remote_client::offers_remote(&self.remote.destinations(&self.store.data), sheet)
     }
 
-    /// Opens Downloads, pausing playback like a local download does.
-    fn show_downloads_for_remote(&mut self, cx: &mut Context<Self>) {
-        if self.view == View::Player {
-            self.persist();
-            self.property("pause", "yes", cx);
-        }
-        self.view = View::Library;
-        self.set_page(Page::Downloads);
-    }
-
     /// Resolves a torrent on a machine: this Mac through the services
     /// worker, or a paired server, whose file list fills the sheet.
     pub(super) fn resolve_on(
@@ -2523,7 +2430,7 @@ impl Flick {
                 return;
             }
         };
-        self.show_downloads_for_remote(cx);
+        self.show_downloads(cx);
         self.remote_ui.save_to.remote_torrent = Some(RemoteTorrent {
             server_id: server_id.clone(),
             input: wire.clone(),
@@ -2613,7 +2520,7 @@ impl Flick {
             return false;
         }
         let machine = self.remote.destination(&self.store.data, Sheet::Link);
-        self.show_downloads_for_remote(cx);
+        self.show_downloads(cx);
         self.error = None;
         self.remote_ui.save_to.link = Some(LinkSheet {
             link: link.clone(),
@@ -2646,7 +2553,7 @@ impl Flick {
             return;
         }
         let machine = self.remote.destination(&self.store.data, Sheet::Share);
-        self.show_downloads_for_remote(cx);
+        self.show_downloads(cx);
         self.remote_ui.save_to.share = Some(ShareSheet {
             machine: None,
             dir: String::new(),
@@ -3098,56 +3005,20 @@ impl Flick {
         );
         for file in &info.files {
             let index = file.index;
-            let id = ElementId::from(("remote-torrent-file", index));
-            let el = h_flex()
-                .id(id.clone())
-                .relative()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .cursor_pointer()
-                .hover(|s| s.bg(t.selection))
-                .child(super::library_ui::checkbox(
-                    &t,
-                    sheet.selected.contains(&index),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(file.path.clone()),
-                )
-                .child(div().text_color(t.muted).child(format_bytes(file.size)))
-                .a11y_click(
-                    A11y::new(id.clone(), A11yRole::Toggle, &file.path)
-                        .checked(sheet.selected.contains(&index))
-                        .help(format_bytes(file.size))
-                        .focus(self.control_handle(&id, cx)),
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(sheet) = this.remote_ui.save_to.remote_torrent.as_mut()
-                            && !sheet.selected.remove(&index)
-                        {
-                            sheet.selected.insert(index);
-                        }
-                        cx.notify();
-                    }),
-                );
-            rows.push(
-                self.focusable(
-                    el,
-                    &id,
-                    None,
-                    t.radius,
-                    (
-                        -super::library_ui::RING_INSET,
-                        -super::library_ui::RING_INSET,
-                    ),
-                    cx,
-                )
-                .into_any_element(),
-            );
+            rows.push(self.file_choice(
+                ("remote-torrent-file", index).into(),
+                (file.path.clone(), None),
+                format_bytes(file.size),
+                sheet.selected.contains(&index),
+                cx,
+                move |this| {
+                    if let Some(sheet) = this.remote_ui.save_to.remote_torrent.as_mut()
+                        && !sheet.selected.remove(&index)
+                    {
+                        sheet.selected.insert(index);
+                    }
+                },
+            ));
         }
         Some(
             v_flex()
@@ -3853,7 +3724,7 @@ mod tests {
             video("5", "Two", Some(("Night Shift", 1, 2))),
             video("6", "Start", Some(("Bakers", 1, 1))),
         ]);
-        let groups = group_videos(&listing, "");
+        let groups = group_videos(&listing);
         let summary: Vec<_> = groups
             .iter()
             .map(|g| {
@@ -3876,10 +3747,10 @@ mod tests {
     #[test]
     fn a_library_of_plain_videos_has_one_untitled_group() {
         let listing = library(vec![video("1", "B", None), video("2", "A", None)]);
-        let groups = group_videos(&listing, "");
+        let groups = group_videos(&listing);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].title, None);
-        assert!(group_videos(&library(Vec::new()), "").is_empty());
+        assert!(group_videos(&library(Vec::new())).is_empty());
     }
 
     #[test]
@@ -3890,9 +3761,10 @@ mod tests {
             video("3", "Heat", None),
         ]);
         let ids = |query: &str| {
-            group_videos(&listing, query)
-                .into_iter()
-                .flat_map(|g| g.videos)
+            listing
+                .videos
+                .iter()
+                .filter(|video| matches_query(video, query))
                 .map(|v| v.id.clone())
                 .collect::<Vec<_>>()
         };

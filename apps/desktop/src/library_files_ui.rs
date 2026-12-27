@@ -58,7 +58,47 @@ impl Drop for LibraryFilesUiState {
     }
 }
 
+enum ConfirmationKey {
+    Close,
+    Confirm,
+    Handled,
+}
+
 impl Flick {
+    fn confirmation_key(
+        &mut self,
+        event: &KeyDownEvent,
+        ids: (&'static str, &'static str),
+        confirm: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ConfirmationKey {
+        match event.keystroke.key.as_str() {
+            "escape" => ConfirmationKey::Close,
+            "tab" => {
+                let close = self.control_handle(&ElementId::from(ids.0), cx);
+                if confirm && window.focused(cx).as_ref() == Some(&close) {
+                    self.control_handle(&ElementId::from(ids.1), cx)
+                        .focus(window);
+                } else {
+                    close.focus(window);
+                }
+                self.keyboard_nav = true;
+                cx.notify();
+                ConfirmationKey::Handled
+            }
+            "enter" | "space" => {
+                let accept = self.control_handle(&ElementId::from(ids.1), cx);
+                if confirm && window.focused(cx).as_ref() == Some(&accept) {
+                    ConfirmationKey::Confirm
+                } else {
+                    ConfirmationKey::Close
+                }
+            }
+            _ => ConfirmationKey::Handled,
+        }
+    }
+
     fn deleting(&self) -> bool {
         self.library_files_state
             .dialog
@@ -551,30 +591,22 @@ impl Flick {
             return false;
         }
         let confirm = self.folder_removal_confirmable();
-        let key = event.keystroke.key.as_str();
         cx.stop_propagation();
-        let close = self.control_handle(&ElementId::from("folder-removal-close"), cx);
-        let accept = self.control_handle(&ElementId::from("folder-removal-confirm"), cx);
-        if key == "escape" {
-            self.library_files_state.folder_removal = None;
-            self.focus.focus(window);
-            cx.notify();
-        } else if key == "tab" {
-            if confirm && window.focused(cx).as_ref() == Some(&close) {
-                accept.focus(window);
-            } else {
-                close.focus(window);
-            }
-            self.keyboard_nav = true;
-            cx.notify();
-        } else if matches!(key, "enter" | "space") {
-            if confirm && window.focused(cx).as_ref() == Some(&accept) {
-                self.confirm_folder_removal(window, cx);
-            } else {
+
+        match self.confirmation_key(
+            event,
+            ("folder-removal-close", "folder-removal-confirm"),
+            confirm,
+            window,
+            cx,
+        ) {
+            ConfirmationKey::Confirm => self.confirm_folder_removal(window, cx),
+            ConfirmationKey::Close => {
                 self.library_files_state.folder_removal = None;
                 self.focus.focus(window);
                 cx.notify();
             }
+            ConfirmationKey::Handled => {}
         }
         true
     }
@@ -954,31 +986,24 @@ impl Flick {
         };
         let working = matches!(dialog.phase, DeletePhase::Working);
         let confirm = matches!(dialog.phase, DeletePhase::Confirm(_));
-        let key = event.keystroke.key.as_str();
         cx.stop_propagation();
-        if key == "escape" && !working {
-            self.library_files_state.dialog = None;
-            self.focus.focus(window);
-            cx.notify();
-        } else if key == "tab" && !working {
-            let close = self.control_handle(&ElementId::from("library-delete-close"), cx);
-            let accept = self.control_handle(&ElementId::from("library-delete-confirm"), cx);
-            if confirm && window.focused(cx).as_ref() == Some(&close) {
-                accept.focus(window);
-            } else {
-                close.focus(window);
-            }
-            self.keyboard_nav = true;
-            cx.notify();
-        } else if matches!(key, "enter" | "space") && !working {
-            let accept = self.control_handle(&ElementId::from("library-delete-confirm"), cx);
-            if confirm && window.focused(cx).as_ref() == Some(&accept) {
-                self.confirm_library_delete(window, cx);
-            } else {
+        if working {
+            return true;
+        }
+        match self.confirmation_key(
+            event,
+            ("library-delete-close", "library-delete-confirm"),
+            confirm,
+            window,
+            cx,
+        ) {
+            ConfirmationKey::Confirm => self.confirm_library_delete(window, cx),
+            ConfirmationKey::Close => {
                 self.library_files_state.dialog = None;
                 self.focus.focus(window);
                 cx.notify();
             }
+            ConfirmationKey::Handled => {}
         }
         true
     }

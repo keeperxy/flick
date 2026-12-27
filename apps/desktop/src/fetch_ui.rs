@@ -3,7 +3,7 @@
 
 use super::{
     chrome_ui::{group, notice, row, section_title},
-    library_ui::{RING_INSET, Wait, checkbox, redraw_when_due},
+    library_ui::{Wait, redraw_when_due},
     *,
 };
 use crate::i18n::{tr, trf};
@@ -270,14 +270,13 @@ impl Flick {
     }
 
     /// Opens Downloads, pausing playback like a torrent download does.
-    fn show_downloads(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_downloads(&mut self, cx: &mut Context<Self>) {
         if self.view == View::Player {
             self.persist();
             self.property("pause", "yes", cx);
         }
         self.view = View::Library;
         self.set_page(Page::Downloads);
-        self.error = None;
     }
 
     fn start_fetch(
@@ -288,6 +287,7 @@ impl Flick {
         cx: &mut Context<Self>,
     ) {
         self.show_downloads(cx);
+        self.error = None;
         // The same link to the same folder again: a failed row tries again
         // and a running one carries on, rather than a second row.
         if let Some(job) =
@@ -417,6 +417,7 @@ impl Flick {
 
     fn list_archive(&mut self, identifier: String, cx: &mut Context<Self>) {
         self.show_downloads(cx);
+        self.error = None;
         self.fetches.item = None;
         self.fetches.listing = Some(identifier.clone());
         self.send(ServiceCommand::ResolveArchive(identifier), cx);
@@ -603,35 +604,7 @@ impl Flick {
         let running = matches!(job.state, JobState::Running);
         let failed = matches!(job.state, JobState::Failed(_));
         let row_key = key as usize;
-        h_flex()
-            .gap_3()
-            .px_3()
-            .py_2p5()
-            // While its program installs, the row is working again, not failed.
-            .child(fetch_icon(&t, failed && installing.is_none(), color))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(job.title.clone()),
-                    )
-                    .child(fetch_bar(&t, bar, color))
-                    .child(
-                        div()
-                            .text_size(t.font(12.))
-                            .text_color(t.muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(detail),
-                    )
-                    .when_some(
-                        match &job.state {
+        let error = match &job.state {
                             _ if installing.is_some() => None,
                             JobState::Failed(_) if let Some(needs) = needs => {
                                 Some(match (&self.fetches.tools, needs) {
@@ -653,79 +626,78 @@ impl Flick {
                             }
                             JobState::Failed(error) => Some(error.clone()),
                             _ => None,
-                        },
-                        |d, error| {
-                            d.child(
-                                div()
-                                    .text_size(t.font(12.))
-                                    .text_color(t.danger)
-                                    .child(error),
-                            )
-                        },
-                    ),
-            )
-            .when_some(playable, |d, path| {
-                d.child(self.button(
-                    ("fetch-play", row_key),
-                    Some("play"),
-                    tr("Play"),
-                    false,
-                    cx,
-                    move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
-                ))
-            })
-            .when_some(needs.filter(|_| installing.is_none()), |d, tool| {
-                let (id, label) = match tool {
-                    Tool::Ytdlp => ("fetch-install-ytdlp", tr("Install yt-dlp")),
-                    Tool::Ffmpeg => ("fetch-install-ffmpeg", tr("Install FFmpeg")),
-                };
-                d.child(self.button(
-                    (id, row_key),
-                    Some("download"),
-                    label,
-                    true,
-                    cx,
-                    move |this, _, cx| this.install_tool(tool, cx),
-                ))
-            })
-            .when(failed && needs.is_none(), |d| {
-                d.child(self.button(
-                    ("fetch-retry", row_key),
-                    None,
-                    tr("Try Again"),
-                    false,
-                    cx,
-                    move |this, _, cx| this.retry_fetch(key, cx),
-                ))
-            })
-            .child(self.icon_button(
-                ("fetch-remove", row_key),
-                "x",
-                if running {
-                    tr("Cancel download")
-                } else {
-                    tr("Remove from list · keep files")
-                },
+                        };
+        fetch_row_body(
+            &t,
+            failed && installing.is_none(),
+            color,
+            job.title.clone(),
+            bar,
+            detail,
+            error,
+        )
+        .when_some(playable, |d, path| {
+            d.child(self.button(
+                ("fetch-play", row_key),
+                Some("play"),
+                tr("Play"),
+                false,
                 cx,
-                move |this, _, cx| {
-                    let Some(job) = this.fetches.jobs.iter_mut().find(|job| job.key == key) else {
-                        return;
-                    };
-                    match job.state {
-                        JobState::Running => {
-                            job.state = JobState::Cancelling;
-                            let id = job.id;
-                            this.send(ServiceCommand::CancelFetch(id), cx);
-                        }
-                        JobState::Cancelling => {}
-                        JobState::Done | JobState::Failed(_) => {
-                            this.fetches.jobs.retain(|job| job.key != key);
-                            cx.notify();
-                        }
-                    }
-                },
+                move |this, w, cx| this.open(path.clone(), this.chosen_by, w, cx),
             ))
-            .into_any_element()
+        })
+        .when_some(needs.filter(|_| installing.is_none()), |d, tool| {
+            let (id, label) = match tool {
+                Tool::Ytdlp => ("fetch-install-ytdlp", tr("Install yt-dlp")),
+                Tool::Ffmpeg => ("fetch-install-ffmpeg", tr("Install FFmpeg")),
+            };
+            d.child(self.button(
+                (id, row_key),
+                Some("download"),
+                label,
+                true,
+                cx,
+                move |this, _, cx| this.install_tool(tool, cx),
+            ))
+        })
+        .when(failed && needs.is_none(), |d| {
+            d.child(self.button(
+                ("fetch-retry", row_key),
+                None,
+                tr("Try Again"),
+                false,
+                cx,
+                move |this, _, cx| this.retry_fetch(key, cx),
+            ))
+        })
+        .child(self.icon_button(
+            ("fetch-remove", row_key),
+            "x",
+            if running {
+                tr("Cancel download")
+            } else {
+                tr("Remove from list · keep files")
+            },
+            cx,
+            move |this, _, cx| {
+                let Some(job) = this.fetches.jobs.iter_mut().find(|job| job.key == key) else {
+                    return;
+                };
+                match job.state {
+                    JobState::Running => {
+                        job.state = JobState::Cancelling;
+                        let id = job.id;
+                        this.send(ServiceCommand::CancelFetch(id), cx);
+                    }
+                    JobState::Cancelling => {}
+                    JobState::Done | JobState::Failed(_) => {
+                        this.fetches.jobs.retain(|job| job.key != key);
+                        cx.notify();
+                    }
+                }
+            },
+        ))
+        .into_any_element()
     }
 
     /// A link download on another machine, in that machine's section.
@@ -765,68 +737,42 @@ impl Flick {
             .flatten();
         let server = machine.server_id.clone();
         let id = fetch.id;
-        h_flex()
-            .gap_3()
-            .px_3()
-            .py_2p5()
-            .child(fetch_icon(&t, tone == FetchTone::Failed, color))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(title.clone()),
-                    )
-                    .child(fetch_bar(&t, bar, color))
-                    .child(
-                        div()
-                            .text_size(t.font(12.))
-                            .text_color(t.muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(detail),
-                    )
-                    .when_some(fetch.error.clone(), |d, error| {
-                        d.child(
-                            div()
-                                .text_size(t.font(12.))
-                                .text_color(t.danger)
-                                .child(error),
-                        )
-                    }),
-            )
-            .when_some(playable, |d, video| {
-                let server = server.clone();
-                d.child(self.button(
-                    ElementId::NamedChild(Box::new(key.clone()), "play".into()),
-                    Some("play"),
-                    tr("Play"),
-                    false,
-                    cx,
-                    move |this, w, cx| {
-                        let origin = this.chosen_by;
-                        this.watch_remote(&server, &video, &title, false, origin, w, cx)
-                    },
-                ))
-            })
-            .when(running, |d| {
-                d.child(self.icon_button(
-                    ElementId::NamedChild(Box::new(key.clone()), "cancel".into()),
-                    "x",
-                    tr("Cancel download"),
-                    cx,
-                    move |this, _, cx| {
-                        this.remote.fetch_cancel(&this.store.data, &server, id);
-                        cx.notify();
-                    },
-                ))
-            })
-            .into_any_element()
+        fetch_row_body(
+            &t,
+            tone == FetchTone::Failed,
+            color,
+            title.clone(),
+            bar,
+            detail,
+            fetch.error.clone(),
+        )
+        .when_some(playable, |d, video| {
+            let server = server.clone();
+            d.child(self.button(
+                ElementId::NamedChild(Box::new(key.clone()), "play".into()),
+                Some("play"),
+                tr("Play"),
+                false,
+                cx,
+                move |this, w, cx| {
+                    let origin = this.chosen_by;
+                    this.watch_remote(&server, &video, &title, false, origin, w, cx)
+                },
+            ))
+        })
+        .when(running, |d| {
+            d.child(self.icon_button(
+                ElementId::NamedChild(Box::new(key.clone()), "cancel".into()),
+                "x",
+                tr("Cancel download"),
+                cx,
+                move |this, _, cx| {
+                    this.remote.fetch_cancel(&this.store.data, &server, id);
+                    cx.notify();
+                },
+            ))
+        })
+        .into_any_element()
     }
 
     fn archive_sheet(&self, item: &ArchiveItem, cx: &Context<Self>) -> Div {
@@ -855,71 +801,29 @@ impl Flick {
             .into_any_element(),
         ];
         for (index, file) in item.files.iter().enumerate() {
-            let id = ElementId::from(("archive-file", index));
-            let el = h_flex()
-                .id(id.clone())
-                .relative()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .cursor_pointer()
-                .hover(|s| s.bg(t.selection))
-                .child(checkbox(&t, self.fetches.chosen.contains(&index)))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(file.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.font(12.))
-                                .text_color(t.muted)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(format!(
-                                    "{} · {}",
-                                    if file.original {
-                                        tr("Original")
-                                    } else {
-                                        tr("Converted by archive.org")
-                                    },
-                                    file.format
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child(file.size.map(format_bytes).unwrap_or_default()),
-                )
-                .a11y_click(
-                    A11y::new(
-                        id.clone(),
-                        A11yRole::Toggle,
-                        format!(
-                            "{} {}",
-                            file.name,
-                            file.size.map(format_bytes).unwrap_or_default()
-                        ),
-                    )
-                    .checked(self.fetches.chosen.contains(&index))
-                    .focus(self.control_handle(&id, cx)),
-                    cx.listener(move |this, _, _, cx| {
-                        if !this.fetches.chosen.remove(&index) {
-                            this.fetches.chosen.insert(index);
-                        }
-                        cx.notify();
-                    }),
-                );
-            rows.push(
-                self.focusable(el, &id, None, t.radius, (-RING_INSET, -RING_INSET), cx)
-                    .into_any_element(),
-            );
+            rows.push(self.file_choice(
+                ("archive-file", index).into(),
+                (
+                    file.name.clone(),
+                    Some(format!(
+                        "{} · {}",
+                        if file.original {
+                            tr("Original")
+                        } else {
+                            tr("Converted by archive.org")
+                        },
+                        file.format
+                    )),
+                ),
+                file.size.map(format_bytes).unwrap_or_default(),
+                self.fetches.chosen.contains(&index),
+                cx,
+                move |this| {
+                    if !this.fetches.chosen.remove(&index) {
+                        this.fetches.chosen.insert(index);
+                    }
+                },
+            ));
         }
         // The torrent sheet may already show the shared folder field.
         let folder = if self.pending_torrent.is_none() {
@@ -1021,6 +925,52 @@ fn fetch_fraction(p: &FetchProgress) -> Option<f32> {
         .map(|total| (p.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32)
 }
 
+fn fetch_row_body(
+    t: &Theme,
+    failed: bool,
+    color: Rgba,
+    title: String,
+    bar: Bar,
+    detail: String,
+    error: Option<String>,
+) -> Div {
+    h_flex()
+        .gap_3()
+        .px_3()
+        .py_2p5()
+        .child(fetch_icon(t, failed, color))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(title),
+                )
+                .child(fetch_bar(t, bar, color))
+                .child(
+                    div()
+                        .text_size(t.font(12.))
+                        .text_color(t.muted)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(detail),
+                )
+                .when_some(error, |d, error| {
+                    d.child(
+                        div()
+                            .text_size(t.font(12.))
+                            .text_color(t.danger)
+                            .child(error),
+                    )
+                }),
+        )
+}
+
 /// A link download's icon tile: an alert when it failed.
 fn fetch_icon(t: &Theme, failed: bool, color: Rgba) -> Div {
     div()
@@ -1092,6 +1042,16 @@ fn dash_quads(bounds: Bounds<Pixels>) -> Vec<(Bounds<Pixels>, Corners<Pixels>)> 
 const DASH: f32 = 12.;
 const DASH_GAP: f32 = 4.;
 
+fn add_download_amount(parts: &mut Vec<String>, done: u64, total: Option<u64>, speed: Option<u64>) {
+    parts.push(match total {
+        Some(total) => trf("{0} of {1}", &[&format_bytes(done), &format_bytes(total)]),
+        None => format_bytes(done),
+    });
+    if let Some(speed) = speed {
+        parts.push(format!("{}/s", format_bytes(speed)));
+    }
+}
+
 fn progress_detail(p: &FetchProgress, page: bool) -> String {
     let mut parts = Vec::new();
     if p.file_count > 1 {
@@ -1103,16 +1063,12 @@ fn progress_detail(p: &FetchProgress, page: bool) -> String {
         FetchStage::Processing => parts.push(tr("Processing…").into()),
         FetchStage::Verifying => parts.push(tr("Verifying…").into()),
         FetchStage::Downloading => {
-            parts.push(match p.total_bytes {
-                Some(total) => trf(
-                    "{0} of {1}",
-                    &[&format_bytes(p.downloaded_bytes), &format_bytes(total)],
-                ),
-                None => format_bytes(p.downloaded_bytes),
-            });
-            if let Some(speed) = p.bytes_per_second {
-                parts.push(format!("{}/s", format_bytes(speed)));
-            }
+            add_download_amount(
+                &mut parts,
+                p.downloaded_bytes,
+                p.total_bytes,
+                p.bytes_per_second,
+            );
             if let Some(eta) = p.eta_seconds {
                 parts.push(trf("{0} left", &[&format_time(eta as f64)]));
             }
@@ -1141,16 +1097,13 @@ fn remote_fetch_detail(fetch: &FetchRow, machine: &str) -> (FetchTone, Option<f3
                 .total_bytes
                 .filter(|total| *total > 0)
                 .map(|total| (fetch.downloaded_bytes as f64 / total as f64).clamp(0., 1.) as f32);
-            let mut parts = vec![match fetch.total_bytes {
-                Some(total) => trf(
-                    "{0} of {1}",
-                    &[&format_bytes(fetch.downloaded_bytes), &format_bytes(total)],
-                ),
-                None => format_bytes(fetch.downloaded_bytes),
-            }];
-            if let Some(speed) = fetch.bytes_per_second {
-                parts.push(format!("{}/s", format_bytes(speed)));
-            }
+            let mut parts = Vec::new();
+            add_download_amount(
+                &mut parts,
+                fetch.downloaded_bytes,
+                fetch.total_bytes,
+                fetch.bytes_per_second,
+            );
             (FetchTone::Active, fraction, parts.join(" · "))
         }
         FetchPhase::Done => (
