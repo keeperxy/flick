@@ -449,21 +449,22 @@ fn local_client() -> Result<reqwest::Client> {
 }
 
 fn base_url(listen: SocketAddr) -> String {
-    match listen {
-        SocketAddr::V4(_) => format!("http://{listen}"),
-        SocketAddr::V6(v6) => format!("http://[{}]:{}", v6.ip(), v6.port()),
-    }
+    format!(
+        "http://{}",
+        protocol::address(&listen.ip().to_string(), listen.port())
+    )
 }
 
-/// GET `path` from the running server as JSON, with the saved token.
-async fn get_json<T: serde::de::DeserializeOwned>(
+/// Request JSON from the running server with the saved token.
+async fn request_json<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
+    method: reqwest::Method,
     listen: SocketAddr,
     token: &str,
     path: &str,
 ) -> Result<T> {
     let response = client
-        .get(format!("{}{path}", base_url(listen)))
+        .request(method, format!("{}{path}", base_url(listen)))
         .header(reqwest::header::AUTHORIZATION, protocol::bearer(token))
         .send()
         .await
@@ -490,12 +491,31 @@ async fn status(state_dir: &Path) -> Result<()> {
         std::process::exit(1);
     };
     let client = local_client()?;
-    let library: Library = get_json(&client, listen, &token, &protocol::paths::library()).await?;
-    let hello: protocol::Hello =
-        get_json(&client, listen, &token, &protocol::paths::hello()).await?;
+    let library: Library = request_json(
+        &client,
+        reqwest::Method::GET,
+        listen,
+        &token,
+        &protocol::paths::library(),
+    )
+    .await?;
+    let hello: protocol::Hello = request_json(
+        &client,
+        reqwest::Method::GET,
+        listen,
+        &token,
+        &protocol::paths::hello(),
+    )
+    .await?;
     let transfers = if library.capabilities.contains(&Capability::Downloads) {
-        let rows: Vec<TransferRow> =
-            get_json(&client, listen, &token, &protocol::paths::transfers()).await?;
+        let rows: Vec<TransferRow> = request_json(
+            &client,
+            reqwest::Method::GET,
+            listen,
+            &token,
+            &protocol::paths::transfers(),
+        )
+        .await?;
         Some(transfer_summary(&rows))
     } else {
         None
@@ -550,26 +570,14 @@ async fn pair_code(state_dir: &Path) -> Result<()> {
             state_dir.display()
         );
     };
-    let response = local_client()?
-        .post(format!(
-            "{}{}",
-            base_url(listen),
-            server::LOCAL_PAIR_CODE_PATH
-        ))
-        .header(reqwest::header::AUTHORIZATION, protocol::bearer(&token))
-        .send()
-        .await
-        .with_context(|| format!("Ask the server at {listen} for a pairing code"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let message = response
-            .json::<protocol::ErrorBody>()
-            .await
-            .map(|body| body.message)
-            .unwrap_or_default();
-        bail!("The server answered {status}: {message}");
-    }
-    let mut line: serde_json::Value = response.json().await?;
+    let mut line: serde_json::Value = request_json(
+        &local_client()?,
+        reqwest::Method::POST,
+        listen,
+        &token,
+        server::LOCAL_PAIR_CODE_PATH,
+    )
+    .await?;
     line["listen"] = listen.to_string().into();
     print_line(&line)
 }

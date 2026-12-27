@@ -1807,22 +1807,10 @@ pub fn new_server_id() -> String {
 
 /// `http://host:port`, through the shared pairing type so it cannot drift.
 pub fn base_url(server: &RemoteServer) -> String {
-    Pairing {
-        host: server.host.clone(),
-        port: server.port,
-        token: String::new(),
-    }
-    .base_url()
+    format!("http://{}", address(&server.host, server.port))
 }
 
-/// `host:port`, with IPv6 hosts in brackets.
-pub fn address(host: &str, port: u16) -> String {
-    if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
-}
+pub use protocol::address;
 
 /// `FLICK_REMOTE_TOKEN` when set, else the saved token.
 fn effective_token(saved: &str) -> String {

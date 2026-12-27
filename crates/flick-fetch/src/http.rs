@@ -527,17 +527,7 @@ impl Part {
                     // only its length, even for a multi-gigabyte partial file.
                     let mut hasher = hash.then(Sha1::new);
                     if let Some(hasher) = &mut hasher {
-                        let mut buffer = vec![0; 256 * 1024];
-                        loop {
-                            if cancel.is_cancelled() {
-                                return Err(Cancelled.into());
-                            }
-                            let read = file.read(&mut buffer)?;
-                            if read == 0 {
-                                break;
-                            }
-                            hasher.update(&buffer[..read]);
-                        }
+                        hash_rest(&mut file, hasher, &cancel)?;
                     }
                     file.seek(SeekFrom::Start(len))?;
                     let guard = file.try_clone()?;
@@ -678,11 +668,7 @@ impl Part {
                 total_bytes: Some(self.len),
                 ..FetchProgress::default()
             });
-            let actual = hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
+            let actual = format!("{:x}", hasher.finalize());
             ensure!(
                 actual == expected,
                 "The downloaded file does not match its published checksum"
@@ -915,9 +901,11 @@ async fn existing_copy(
     .context("Could not check existing downloads")?
 }
 
-fn hash_file(path: &Path, cancel: &CancellationToken) -> Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha1::new();
+fn hash_rest(
+    file: &mut std::fs::File,
+    hasher: &mut Sha1,
+    cancel: &CancellationToken,
+) -> Result<()> {
     let mut buffer = vec![0; 256 * 1024];
     loop {
         if cancel.is_cancelled() {
@@ -929,11 +917,14 @@ fn hash_file(path: &Path, cancel: &CancellationToken) -> Result<String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(())
+}
+
+fn hash_file(path: &Path, cancel: &CancellationToken) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha1::new();
+    hash_rest(&mut file, &mut hasher, cancel)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Gives the finished part file the first free name. A hard link fails
@@ -1065,6 +1056,18 @@ pub(crate) mod tests {
         (origin, requests, server)
     }
 
+    async fn read_head(stream: &mut tokio::net::TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0; 1];
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
+            if stream.read(&mut byte).await.ok() != Some(1) {
+                break;
+            }
+            head.push(byte[0]);
+        }
+        String::from_utf8_lossy(&head).into_owned()
+    }
+
     async fn respond(
         mut stream: tokio::net::TcpStream,
         body: Arc<Vec<u8>>,
@@ -1072,29 +1075,11 @@ pub(crate) mod tests {
         first: bool,
         log: Arc<Mutex<Vec<String>>>,
     ) {
-        let mut head = Vec::new();
-        let mut byte = [0; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            match stream.read(&mut byte).await {
-                Ok(1) => head.push(byte[0]),
-                _ => break,
-            }
-        }
-        let head = String::from_utf8_lossy(&head).to_string();
+        let head = read_head(&mut stream).await;
         log.lock().unwrap().push(head.clone());
-        let mut range = head
-            .lines()
-            .find_map(|l| {
-                l.to_ascii_lowercase()
-                    .strip_prefix("range: bytes=")
-                    .map(str::to_owned)
-            })
-            .and_then(|r| r.trim_end_matches('-').parse::<usize>().ok());
+        let mut range = range_start(&head);
         let validators = behavior.validator_headers.unwrap_or("ETag: \"v1\"\r\n");
-        let if_range = head.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("if-range").then(|| value.trim())
-        });
+        let if_range = request_header(&head, "if-range");
         let current = validators.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
             (name.eq_ignore_ascii_case("etag") || name.eq_ignore_ascii_case("last-modified"))
@@ -1194,7 +1179,15 @@ pub(crate) mod tests {
         }
     }
 
-    fn names(folder: &Path) -> Vec<String> {
+    pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    pub(crate) fn names(folder: &Path) -> Vec<String> {
         let mut names = std::fs::read_dir(folder)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1240,15 +1233,7 @@ pub(crate) mod tests {
         let log = requests.clone();
         let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mut head = Vec::new();
-                let mut byte = [0; 1];
-                while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
-                    if stream.read(&mut byte).await.ok() != Some(1) {
-                        break;
-                    }
-                    head.push(byte[0]);
-                }
-                let head = String::from_utf8_lossy(&head).into_owned();
+                let head = read_head(&mut stream).await;
                 let index = {
                     let mut log = log.lock().unwrap();
                     log.push(head.clone());

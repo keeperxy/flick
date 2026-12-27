@@ -2,6 +2,8 @@
 //! the `flick-serve` commands for codes and status. Loopback only, with
 //! generated fixtures in temporary folders.
 
+mod common;
+
 use anyhow::{Context, Result, ensure};
 use flick_remote::{
     auth,
@@ -42,20 +44,13 @@ impl Fixture {
 
     async fn start(&self, pairing: Option<PairingCodes>) -> Result<Running> {
         let server = Server::start(ServerConfig {
-            bind: "127.0.0.1:0".parse()?,
-            token: self.token.clone(),
-            name: "Pairing Mini".into(),
-            sources: Sources::Folders(vec![self.media.clone()]),
-            poster_cache: None,
-            state_dir: self.state.clone(),
-            ffmpeg: Some(self.state.join("no-ffmpeg")),
-            max_transcodes: 1,
-            transfers: None,
-            stream_wait: server::STREAM_WAIT,
             pairing,
-            advertise_hardware: true,
-            web: None,
-            https: None,
+            ..common::config(
+                "Pairing Mini",
+                &self.token,
+                &self.state,
+                Sources::Folders(vec![self.media.clone()]),
+            )
         })
         .await?;
         Ok(Running {

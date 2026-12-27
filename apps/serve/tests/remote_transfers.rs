@@ -4,6 +4,8 @@
 //! generated file and the server's session gets it as an explicit peer.
 //! No trackers, no DHT, no Internet.
 
+mod common;
+
 use anyhow::{Context, Result, ensure};
 use flick_remote::{
     auth,
@@ -141,20 +143,9 @@ impl Headless {
             Sources::Folders(vec![download_dir.clone()])
         };
         let server = Server::start(ServerConfig {
-            bind: "127.0.0.1:0".parse()?,
-            token: token.clone(),
-            name: "Test Mini".into(),
-            sources,
-            poster_cache: None,
-            state_dir: state_dir.clone(),
-            ffmpeg: Some(state_dir.join("no-ffmpeg")),
-            max_transcodes: 1,
             transfers: Some(TransferBackend::new(capabilities, sender)),
             stream_wait: options.stream_wait.unwrap_or(STREAM_WAIT),
-            pairing: None,
-            advertise_hardware: true,
-            web: None,
-            https: None,
+            ..common::config("Test Mini", &token, &state_dir, sources)
         })
         .await?;
         Ok(Self {
@@ -270,19 +261,6 @@ async fn error_message(response: reqwest::Response) -> Result<String> {
         .unwrap_or(text))
 }
 
-/// Percent-encodes a query value.
-fn encode_query(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 fn video<'a>(library: &'a Library, id: &str) -> Option<&'a Video> {
     library.videos.iter().find(|video| video.id == id)
 }
@@ -291,10 +269,22 @@ fn video<'a>(library: &'a Library, id: &str) -> Option<&'a Video> {
 /// with 418, so a test can tell a route-level refusal from one that reached
 /// the backend.
 fn stub_backend(capabilities: Vec<Capability>) -> TransferBackend {
+    TransferBackend::new(capabilities, stub_sender(None))
+}
+
+fn stub_sender(
+    refusing: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> tokio::sync::mpsc::Sender<transfers::TransferRequest> {
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<transfers::TransferRequest>(8);
     tokio::spawn(async move {
         while let Some(request) = receiver.recv().await {
             let reply = match request.command {
+                _ if refusing
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) =>
+                {
+                    Err(TransferError::not_allowed("downloads"))
+                }
                 TransferCommand::List => Ok(TransferReply::Transfers(Vec::new())),
                 TransferCommand::Storage => Ok(TransferReply::Storage(protocol::Storage {
                     free_bytes: 42,
@@ -305,7 +295,7 @@ fn stub_backend(capabilities: Vec<Capability>) -> TransferBackend {
             let _ = request.reply.send(reply);
         }
     });
-    TransferBackend::new(capabilities, sender)
+    sender
 }
 
 async fn stub_server(root: &Path, transfers: Option<TransferBackend>) -> Result<(Server, String)> {
@@ -314,20 +304,8 @@ async fn stub_server(root: &Path, transfers: Option<TransferBackend>) -> Result<
     std::fs::create_dir_all(&media)?;
     let token = auth::load_or_create_token(&state_dir, false)?;
     let server = Server::start(ServerConfig {
-        bind: "127.0.0.1:0".parse()?,
-        token: token.clone(),
-        name: "Stub".into(),
-        sources: Sources::Folders(vec![media]),
-        poster_cache: None,
-        state_dir: state_dir.clone(),
-        ffmpeg: Some(state_dir.join("no-ffmpeg")),
-        max_transcodes: 1,
         transfers,
-        stream_wait: STREAM_WAIT,
-        pairing: None,
-        advertise_hardware: true,
-        web: None,
-        https: None,
+        ..common::config("Stub", &token, &state_dir, Sources::Folders(vec![media]))
     })
     .await?;
     Ok((server, token))
@@ -580,25 +558,7 @@ async fn a_switched_off_backend_stops_advertising_and_the_listing_refreshes() ->
         let (publish, capabilities) =
             tokio::sync::watch::channel(vec![Capability::Downloads, Capability::StreamIncomplete]);
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (sender, mut receiver) = tokio::sync::mpsc::channel::<transfers::TransferRequest>(8);
-        let refuse = refusing.clone();
-        tokio::spawn(async move {
-            while let Some(request) = receiver.recv().await {
-                let reply = if refuse.load(std::sync::atomic::Ordering::SeqCst) {
-                    Err(TransferError::not_allowed("downloads"))
-                } else {
-                    match request.command {
-                        TransferCommand::List => Ok(TransferReply::Transfers(Vec::new())),
-                        TransferCommand::Storage => Ok(TransferReply::Storage(protocol::Storage {
-                            free_bytes: 42,
-                            download_folder_name: "Stub".into(),
-                        })),
-                        _ => Err(TransferError::new(418, "reached the stub")),
-                    }
-                };
-                let _ = request.reply.send(reply);
-            }
-        });
+        let sender = stub_sender(Some(refusing.clone()));
         let backend = TransferBackend::live(capabilities, sender);
         let (server, token) = stub_server(root.path(), Some(backend)).await?;
         let base = format!("http://{}", server.addr());
@@ -1037,7 +997,14 @@ async fn browse_and_share_stay_inside_allowed_roots() -> Result<()> {
                 headless
                     .request(
                         Method::GET,
-                        &format!("{}?dir={}", paths::browse(), encode_query(dir)),
+                        &format!(
+                            "{}?dir={}",
+                            paths::browse(),
+                            percent_encoding::utf8_percent_encode(
+                                dir,
+                                percent_encoding::NON_ALPHANUMERIC
+                            )
+                        ),
                     )
                     .send()
             };

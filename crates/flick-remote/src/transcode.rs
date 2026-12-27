@@ -696,17 +696,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn output_is_read_through_a_bound() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("endless");
-        std::fs::write(
-            &script,
+        let script = process::script(
+            dir.path(),
+            "endless",
             // `wait` lets the killed `yes` finish its last write before the
             // final line, which is otherwise a race on a busy machine.
-            "#!/bin/sh\ncase \"$1\" in\n  out) exec yes ;;\n  err) yes >&2 & sleep 0.3; kill $!; wait $!; echo 'last line' >&2; exit 3 ;;\n  ok) printf 'small' ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            "case \"$1\" in\n  out) exec yes ;;\n  err) yes >&2 & sleep 0.3; kill $!; wait $!; echo 'last line' >&2; exit 3 ;;\n  ok) printf 'small' ;;\nesac\n",
+        );
         let limit = Duration::from_secs(20);
         let started = std::time::Instant::now();
         let error = run(&script, [OsString::from("out")], limit, 1024)
@@ -1091,7 +1088,7 @@ mod tests {
         use super::*;
         use std::os::unix::fs::PermissionsExt;
 
-        fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        pub(super) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

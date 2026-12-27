@@ -2533,6 +2533,7 @@ dependencies = [
  "fs2",
  "libc",
  "librqbit",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

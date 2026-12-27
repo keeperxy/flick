@@ -601,15 +601,9 @@ impl TransferSession {
         let state_dir = tokio::fs::canonicalize(&config.state_dir).await?;
         utf8_path(&download_dir)?;
         utf8_path(&state_dir)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state_dir.join("session.lock"))
-            .context("Open transfer state lock")?;
-        lock.try_lock_exclusive()
-            .context("Another Flick transfer session owns this state directory")?;
+        let lock = lock_existing_state(&state_dir)
+            .await?
+            .context("Transfer state directory disappeared")?;
         let explicit_shares = Arc::new(RwLock::new(
             match std::fs::read(state_dir.join("explicit-shares.json")) {
                 Ok(bytes) => serde_json::from_slice::<HashSet<String>>(&bytes)
@@ -1822,6 +1816,16 @@ fn available_public_addr(mut addr: SocketAddr, mode: ListenerMode) -> Result<Soc
 
 #[cfg(test)]
 mod tests {
+    fn metainfo_bytes(info: impl Serialize) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Envelope<T> {
+            info: T,
+        }
+        let mut bytes = Vec::new();
+        librqbit_bencode::bencode_serialize_to_writer(&Envelope { info }, &mut bytes)?;
+        Ok(bytes)
+    }
+
     use super::*;
 
     // Fail after hashing, when initialization hands storage to the paused
@@ -1915,15 +1919,7 @@ mod tests {
                 std::fs::write(source.join(name), bytes)?;
             }
             let created = share::create(source.clone(), CancellationToken::new()).await?;
-            #[derive(Serialize)]
-            struct Envelope<T> {
-                info: T,
-            }
-            let mut bytes = Vec::new();
-            librqbit_bencode::bencode_serialize_to_writer(
-                &Envelope { info: created.info },
-                &mut bytes,
-            )?;
+            let bytes = metainfo_bytes(created.info)?;
             let fail = Arc::new(AtomicBool::new(true));
             let session = TransferSession::start(config.clone()).await?;
             let handle = session
@@ -2021,15 +2017,7 @@ mod tests {
         let content = vec![41; 65_537];
         std::fs::write(&source, &content)?;
         let created = share::create(source.clone(), CancellationToken::new()).await?;
-        #[derive(Serialize)]
-        struct Envelope<T> {
-            info: T,
-        }
-        let mut bytes = Vec::new();
-        librqbit_bencode::bencode_serialize_to_writer(
-            &Envelope { info: created.info },
-            &mut bytes,
-        )?;
+        let bytes = metainfo_bytes(created.info)?;
         let session = TransferSession::start(config.clone()).await?;
         let handle = session
             .session
@@ -2256,15 +2244,7 @@ mod tests {
         std::fs::write(source.join("chosen.mp4"), vec![1; 32_768])?;
         std::fs::write(source.join("orphan-a.mp4"), vec![2; 32_768])?;
         let created = share::create(source, CancellationToken::new()).await?;
-        #[derive(Serialize)]
-        struct Envelope<T> {
-            info: T,
-        }
-        let mut bytes = Vec::new();
-        librqbit_bencode::bencode_serialize_to_writer(
-            &Envelope { info: created.info },
-            &mut bytes,
-        )?;
+        let bytes = metainfo_bytes(created.info)?;
         let infohash = librqbit::torrent_from_bytes(&bytes)?.info_hash.as_string();
         let orphan = created.output_folder.join("orphan-a.mp4");
         std::fs::write(&orphan, vec![0; 32_768])?;

@@ -3,6 +3,8 @@
 //! else. The certificate is a test one for `localhost`, signed by a test CA
 //! in `fixtures/tls`. Nothing here reaches beyond 127.0.0.1.
 
+mod common;
+
 use anyhow::{Context, Result, ensure};
 use flick_remote::{
     auth,
@@ -49,20 +51,10 @@ impl Web {
         let state = root.path().join("state");
         let token = auth::load_or_create_token(&state, false)?;
         let server = Server::start(ServerConfig {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            token: token.clone(),
-            name: "Web Mini".into(),
-            sources: Sources::Folders(vec![media]),
-            poster_cache: None,
-            state_dir: state.clone(),
-            ffmpeg: Some(state.join("no-ffmpeg")),
-            max_transcodes: 1,
-            transfers: None,
-            stream_wait: flick_remote::server::STREAM_WAIT,
-            pairing: None,
             advertise_hardware: false,
             web: Some(WebAccess::with_origins([])?),
             https,
+            ..common::config("Web Mini", &token, &state, Sources::Folders(vec![media]))
         })
         .await?;
         let addr = server.addr();

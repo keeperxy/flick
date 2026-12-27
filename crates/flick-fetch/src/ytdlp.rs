@@ -878,14 +878,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn install_checks_the_release_checksum_before_installing() -> Result<()> {
         use crate::http::tests::{Behavior, serve};
-        use sha2::Digest as _;
         use std::sync::Arc;
 
         let script = b"#!/bin/sh\necho 2026.11.23\n".to_vec();
-        let hash: String = sha2::Sha256::digest(&script)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hash = crate::http::tests::sha256_hex(&script);
         let client = reqwest::Client::builder().no_proxy().build()?;
         let (binary, _, binary_server) = serve(Arc::new(script), Behavior::default()).await;
         let root = tempfile::tempdir()?;
@@ -938,16 +934,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn checked_downloads_resume_or_start_over_and_give_up_when_stuck() -> Result<()> {
         use crate::http::tests::{Behavior, content, serve};
-        use sha2::Digest as _;
         use std::sync::Arc;
 
         let body = content(200 * 1024);
         let size = body.len() as u64;
         let cut = 70 * 1024;
-        let hash: String = sha2::Sha256::digest(body.as_slice())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let hash = crate::http::tests::sha256_hex(body.as_slice());
         let sums = format!("{hash}  asset\n").into_bytes();
         let (sums_url, _, sums_server) = serve(Arc::new(sums), Behavior::default()).await;
         let client = reqwest::Client::builder().no_proxy().build()?;

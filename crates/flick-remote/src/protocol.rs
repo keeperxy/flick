@@ -492,6 +492,15 @@ impl std::fmt::Debug for Pairing {
     }
 }
 
+/// `host:port`, with IPv6 hosts in brackets.
+pub fn address(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 impl Pairing {
     pub fn parse(value: &str) -> Result<Self> {
         let value = value.trim();
@@ -536,29 +545,18 @@ impl Pairing {
     /// `http://host:port`, with IPv6 hosts in brackets. Plain HTTP is
     /// correct here: the tailnet encrypts the link.
     pub fn base_url(&self) -> String {
-        if self.host.contains(':') {
-            format!("http://[{}]:{}", self.host, self.port)
-        } else {
-            format!("http://{}:{}", self.host, self.port)
-        }
+        format!("http://{}", address(&self.host, self.port))
     }
 }
 
 impl fmt::Display for Pairing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.host.contains(':') {
-            write!(
-                f,
-                "{PAIRING_SCHEME}://[{}]:{}/#{}",
-                self.host, self.port, self.token
-            )
-        } else {
-            write!(
-                f,
-                "{PAIRING_SCHEME}://{}:{}/#{}",
-                self.host, self.port, self.token
-            )
-        }
+        write!(
+            f,
+            "{PAIRING_SCHEME}://{}/#{}",
+            address(&self.host, self.port),
+            self.token
+        )
     }
 }
 

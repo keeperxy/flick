@@ -42,14 +42,9 @@ pub(super) struct Created {
 }
 
 pub(super) async fn create(source: PathBuf, cancel: CancellationToken) -> Result<Created> {
-    let guard = cancel.clone().drop_guard();
-    let result = tokio::task::spawn_blocking(move || create_blocking(&source, &cancel))
+    tokio::task::spawn_blocking(move || create_blocking(&source, &cancel))
         .await
-        .context("Shared file hash worker stopped")?;
-    if result.is_ok() {
-        guard.disarm();
-    }
-    result
+        .context("Shared file hash worker stopped")?
 }
 
 fn check_cancel(cancel: &CancellationToken) -> Result<()> {

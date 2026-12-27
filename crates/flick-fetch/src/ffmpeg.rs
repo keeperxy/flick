@@ -442,26 +442,12 @@ bf7daa9c90d3f8e2e4547f55a7f82be764a8544d3b6106e55580b46021332166  ffmpeg-master-
     #[tokio::test]
     async fn install_checks_the_archive_and_unpacks_ffmpeg_and_ffprobe() -> Result<()> {
         use crate::http::tests::{Behavior, serve};
-        use sha2::Digest as _;
+        use crate::http::tests::{names, sha256_hex as hex};
         use std::sync::Arc;
 
-        let hex = |bytes: &[u8]| -> String {
-            sha2::Sha256::digest(bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
-        };
         let client = reqwest::Client::builder().no_proxy().build()?;
         let cancel = CancellationToken::new();
         let root = tempfile::tempdir()?;
-        let names = |dir: &Path| -> Vec<String> {
-            let mut names = std::fs::read_dir(dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect::<Vec<_>>();
-            names.sort();
-            names
-        };
 
         // tar.xz as for Linux everywhere; zip, as for Windows, where the
         // system tar is bsdtar, as Windows' is.

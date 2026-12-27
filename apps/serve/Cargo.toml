@@ -28,5 +28,6 @@ tracing-subscriber.workspace = true
 # The end-to-end tests start this package's flick-serve binary
 # (CARGO_BIN_EXE_flick-serve), so they live here rather than in flick-remote.
 [dev-dependencies]
+percent-encoding.workspace = true
 libc.workspace = true
 tempfile.workspace = true

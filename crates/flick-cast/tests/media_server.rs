@@ -300,6 +300,19 @@ async fn serves_a_folders_files_as_they_appear_and_nothing_outside_it() {
 }
 
 /// The page's configuration, from its JSON script block.
+async fn open_page(client: &reqwest::Client, url: &str) -> serde_json::Value {
+    let html = client
+        .get(url)
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    page_config(&html)
+}
+
 fn page_config(html: &str) -> serde_json::Value {
     let config = html
         .split_once(r#"<script type="application/json" id="flick-config">"#)
@@ -372,16 +385,7 @@ async fn a_browser_opening_a_link_gets_a_player_page_and_players_get_the_media()
             )
             .await
     );
-    let page = client
-        .get(&media.url)
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let config = page_config(&page);
+    let config = open_page(&client, &media.url).await;
     assert_eq!(config["title"], "Night Train");
     assert_eq!(config["unplayable"], true);
     assert_eq!(config["converted"], "/convert/index.m3u8");
@@ -406,16 +410,7 @@ async fn a_browser_opening_a_converted_streams_playlist_gets_a_player_page() {
         )
         .await;
     let url = format!("{}/stream.m3u8", media.url);
-    let page = client
-        .get(&url)
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let config = page_config(&page);
+    let config = open_page(&client, &url).await;
     assert_eq!(config["title"], "Live");
     assert_eq!(
         config["stream"],
@@ -494,16 +489,10 @@ async fn serves_the_pages_scripts_and_the_applications_routes() {
     let file = dir.path().join("clip.mp4");
     tokio::fs::write(&file, b"x").await.unwrap();
     let media = server.serve_file(&file, LOCAL).await.unwrap();
-    let html = client
-        .get(&media.url)
-        .header("sec-fetch-dest", "document")
-        .send()
-        .await
+    let hls = open_page(&client, &media.url).await["hlsjs"]
+        .as_str()
         .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let hls = page_config(&html)["hlsjs"].as_str().unwrap().to_owned();
+        .to_owned();
     let script = client.get(format!("{base}{hls}")).send().await.unwrap();
     assert_eq!(script.status(), StatusCode::OK);
     assert!(

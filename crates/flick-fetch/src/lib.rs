@@ -509,11 +509,7 @@ printf 'flick-file "%s"\n' "$home/clip [x].webm""#,
         .await?;
         server.abort();
         assert_eq!(saved, vec![folder.canonicalize()?.join("clip [x].webm")]);
-        let mut names = std::fs::read_dir(&folder)?
-            .map(|e| e.map(|e| e.file_name()))
-            .collect::<std::io::Result<Vec<_>>>()?;
-        names.sort();
-        assert_eq!(names, ["clip [x].webm"]);
+        assert_eq!(http::tests::names(&folder), ["clip [x].webm"]);
         Ok(())
     }
 

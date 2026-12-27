@@ -1,6 +1,8 @@
 //! The remote library server on loopback, with generated fixtures in
 //! temporary folders. Nothing here reaches beyond 127.0.0.1.
 
+mod common;
+
 use anyhow::{Context, Result, ensure};
 use flick_remote::{
     auth,
@@ -29,6 +31,15 @@ const VIDEO_SIZE: usize = 4 * 1024 * 1024 + 123;
 /// range is visible.
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+#[cfg(unix)]
+fn script(bin: &std::path::Path, name: &str, body: String) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = bin.join(name);
+    std::fs::write(&path, body)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
 }
 
 struct Fixture {
@@ -67,21 +78,8 @@ impl Fixture {
 
     fn config(&self, sources: Sources) -> ServerConfig {
         ServerConfig {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            token: self.token.clone(),
-            name: "Test Mini".into(),
-            sources,
-            poster_cache: None,
-            state_dir: self.state.clone(),
-            // A path that is not FFmpeg keeps the test off the real one.
-            ffmpeg: Some(self.state.join("no-ffmpeg")),
             max_transcodes: 2,
-            transfers: None,
-            stream_wait: flick_remote::server::STREAM_WAIT,
-            pairing: None,
-            advertise_hardware: true,
-            web: None,
-            https: None,
+            ..common::config("Test Mini", &self.token, &self.state, sources)
         }
     }
 
@@ -91,14 +89,27 @@ impl Fixture {
     }
 
     async fn start_with(&self, sources: Sources) -> Result<Running> {
-        let server = Server::start(self.config(sources)).await?;
+        self.start_config(self.config(sources), Some(Duration::from_secs(20)))
+            .await
+    }
+
+    async fn start_config(
+        &self,
+        config: ServerConfig,
+        timeout: Option<Duration>,
+    ) -> Result<Running> {
+        let client = reqwest::Client::builder().no_proxy();
+        let client = match timeout {
+            Some(limit) => client.timeout(limit),
+            None => client,
+        }
+        .build()?;
+        let token = config.token.clone();
+        let server = Server::start(config).await?;
         Ok(Running {
             base: format!("http://{}", server.addr()),
-            token: self.token.clone(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(20))
-                .build()?,
+            token,
+            client,
             server,
         })
     }
@@ -120,6 +131,22 @@ impl Running {
         self.client
             .request(method, format!("{}{path}", self.base))
             .header(header::AUTHORIZATION, protocol::bearer(&self.token))
+    }
+
+    async fn put_progress(
+        &self,
+        id: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<reqwest::Response> {
+        Ok(self
+            .request(reqwest::Method::PUT, &paths::progress(id))
+            .json(body)
+            .send()
+            .await?)
+    }
+
+    async fn progress(&self, id: &str) -> Result<Progress> {
+        Ok(self.get(&paths::progress(id)).send().await?.json().await?)
     }
 
     async fn library(&self) -> Result<Library> {
@@ -317,19 +344,11 @@ async fn listing_describes_videos_with_ids_stable_across_restarts() -> Result<()
 
         // A different server (another salt) gives different ids.
         let other = Fixture::new()?;
-        let mut config = other.config(Sources::Folders(vec![fixture.media.clone()]));
-        config.token = other.token.clone();
-        let server = Server::start(config).await?;
-        let client = reqwest::Client::builder().no_proxy().build()?;
-        let library: Library = client
-            .get(format!("http://{}{}", server.addr(), paths::library()))
-            .header(header::AUTHORIZATION, protocol::bearer(&other.token))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let config = other.config(Sources::Folders(vec![fixture.media.clone()]));
+        let running = other.start_config(config, None).await?;
+        let library = running.library().await?;
         ensure!(library.videos.iter().all(|v| !ids.contains(&v.id)));
-        server.shutdown().await;
+        running.server.shutdown().await;
         Ok(())
     })
     .await?
@@ -669,19 +688,10 @@ async fn progress_round_trips_and_survives_restarts() -> Result<()> {
             updated: now() - 600,
             revision: 0,
         };
-        let response = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&saved)
-            .send()
-            .await?;
+        let response = running.put_progress(&id, &saved).await?;
         ensure!(response.status() == StatusCode::OK, "{}", response.status());
         ensure!(same_progress(&response.json::<Progress>().await?, &saved));
-        let got: Progress = running
-            .get(&paths::progress(&id))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let got: Progress = running.progress(&id).await?;
         ensure!(same_progress(&got, &saved));
 
         // Much older progress from an offline client does not rewind it.
@@ -691,11 +701,7 @@ async fn progress_round_trips_and_survives_restarts() -> Result<()> {
             revision: 0,
             ..saved.clone()
         };
-        let response = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&older)
-            .send()
-            .await?;
+        let response = running.put_progress(&id, &older).await?;
         ensure!(same_progress(&response.json::<Progress>().await?, &saved));
 
         // Within the same minute, the client wins.
@@ -705,11 +711,7 @@ async fn progress_round_trips_and_survives_restarts() -> Result<()> {
             revision: 0,
             ..saved.clone()
         };
-        let response = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&close)
-            .send()
-            .await?;
+        let response = running.put_progress(&id, &close).await?;
         ensure!(same_progress(&response.json::<Progress>().await?, &close));
 
         let response = running
@@ -722,12 +724,7 @@ async fn progress_round_trips_and_survives_restarts() -> Result<()> {
         running.server.shutdown().await;
 
         let again = fixture.start().await?;
-        let got: Progress = again
-            .get(&paths::progress(&id))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let got: Progress = again.progress(&id).await?;
         ensure!(same_progress(&got, &close));
         again.server.shutdown().await;
         Ok(())
@@ -751,13 +748,7 @@ async fn progress_from_a_future_clock_is_clamped() -> Result<()> {
             updated: before + 10 * 365 * 24 * 3600,
             revision: 0,
         };
-        let stored: Progress = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&future)
-            .send()
-            .await?
-            .json()
-            .await?;
+        let stored: Progress = running.put_progress(&id, &future).await?.json().await?;
         ensure!(stored.position == 99.0);
         ensure!(
             stored.updated >= before && stored.updated <= now() + 60,
@@ -772,21 +763,18 @@ async fn progress_from_a_future_clock_is_clamped() -> Result<()> {
             updated: now(),
             revision: 0,
         };
-        let response = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&later)
-            .send()
-            .await?;
+        let response = running.put_progress(&id, &later).await?;
         ensure!(same_progress(&response.json::<Progress>().await?, &later));
         // So does u64::MAX, clamped the same way without overflow.
         let response = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&Progress {
-                updated: u64::MAX,
-                revision: 0,
-                ..later.clone()
-            })
-            .send()
+            .put_progress(
+                &id,
+                &Progress {
+                    updated: u64::MAX,
+                    revision: 0,
+                    ..later.clone()
+                },
+            )
             .await?;
         ensure!(response.status() == StatusCode::OK);
         ensure!(response.json::<Progress>().await?.updated <= now() + 60);
@@ -817,13 +805,7 @@ async fn subtitles_posters_and_hash_are_served() -> Result<()> {
         )?;
         let mut config = fixture.config(Sources::SettingsFile(settings));
         config.poster_cache = Some(cache);
-        let server = Server::start(config).await?;
-        let running = Running {
-            base: format!("http://{}", server.addr()),
-            token: fixture.token.clone(),
-            client: reqwest::Client::builder().no_proxy().build()?,
-            server,
-        };
+        let running = fixture.start_config(config, None).await?;
         let library = running.library().await?;
         let film = &library.videos[0];
         let episode = &library.videos[1];
@@ -917,19 +899,12 @@ async fn large_sidecar_subtitles_are_refused() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn embedded_subtitle_extraction_is_capped_and_cached() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     timeout(DEADLINE, async {
         let fixture = Fixture::new()?;
         let bin = fixture.state.parent().unwrap().join("bin");
         std::fs::create_dir_all(&bin)?;
         let log = bin.join("extract.log");
-        let script = |name: &str, body: String| -> Result<()> {
-            let path = bin.join(name);
-            std::fs::write(&path, body)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-            Ok(())
-        };
-        script(
+        script(&bin,
             "ffmpeg",
             format!(
                 r#"#!/bin/sh
@@ -951,7 +926,7 @@ exit 1
                 log = log.display()
             ),
         )?;
-        script(
+        script(&bin,
             "ffprobe",
             r#"#!/bin/sh
 echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","width":64,"height":64},{"codec_type":"subtitle","codec_name":"subrip"}]}'
@@ -960,16 +935,7 @@ echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","width":64,"
         )?;
         let mut config = fixture.config(Sources::Folders(vec![fixture.media.clone()]));
         config.ffmpeg = Some(bin.join("ffmpeg"));
-        let server = Server::start(config).await?;
-        let running = std::sync::Arc::new(Running {
-            base: format!("http://{}", server.addr()),
-            token: fixture.token.clone(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(20))
-                .build()?,
-            server,
-        });
+        let running = std::sync::Arc::new(fixture.start_config(config, Some(Duration::from_secs(20))).await?);
         let id = running.film_id().await?;
         let wave = |count: usize| {
             let requests: Vec<_> = (0..count)
@@ -1215,16 +1181,9 @@ async fn with_ffmpeg_tiers_probed_details_and_embedded_subtitles_are_served() ->
         std::fs::copy(&clip, fixture.media.join("Clip.mp4"))?;
         let mut config = fixture.config(Sources::Folders(vec![fixture.media.clone()]));
         config.ffmpeg = std::env::var_os("FLICK_FFMPEG").map(PathBuf::from);
-        let server = Server::start(config).await?;
-        let running = Running {
-            base: format!("http://{}", server.addr()),
-            token: fixture.token.clone(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(60))
-                .build()?,
-            server,
-        };
+        let running = fixture
+            .start_config(config, Some(Duration::from_secs(60)))
+            .await?;
         let mut clip_entry = None;
         for _ in 0..50 {
             let library = running.library().await?;
@@ -1306,18 +1265,10 @@ async fn hardware_is_listed_only_when_advertised() -> Result<()> {
 
         let mut config = fixture.config(Sources::Folders(vec![fixture.media.clone()]));
         config.advertise_hardware = false;
-        let server = Server::start(config).await?;
-        let library: Library = reqwest::Client::builder()
-            .no_proxy()
-            .build()?
-            .get(format!("http://{}{}", server.addr(), paths::library()))
-            .header(header::AUTHORIZATION, protocol::bearer(&fixture.token))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let running = fixture.start_config(config, None).await?;
+        let library = running.library().await?;
         ensure!(library.hardware.is_none(), "{:?}", library.hardware);
-        server.shutdown().await;
+        running.server.shutdown().await;
         Ok(())
     })
     .await?
@@ -1340,11 +1291,7 @@ async fn the_listing_carries_saved_progress() -> Result<()> {
             updated: now() - 5,
             revision: 0,
         };
-        let response = running
-            .request(reqwest::Method::PUT, &paths::progress(&id))
-            .json(&saved)
-            .send()
-            .await?;
+        let response = running.put_progress(&id, &saved).await?;
         ensure!(response.status() == StatusCode::OK);
         let library = running.library().await?;
         for video in &library.videos {
@@ -1393,21 +1340,14 @@ async fn the_listing_carries_saved_progress() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn audio_tracks_are_listed_and_chosen_for_transcodes() -> Result<()> {
     use flick_remote::protocol::AudioTrack;
-    use std::os::unix::fs::PermissionsExt;
     timeout(DEADLINE, async {
         let fixture = Fixture::new()?;
         let bin = fixture.state.parent().unwrap().join("bin");
         std::fs::create_dir_all(&bin)?;
         let log = bin.join("args.log");
-        let script = |name: &str, body: String| -> Result<()> {
-            let path = bin.join(name);
-            std::fs::write(&path, body)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-            Ok(())
-        };
         // Like FFmpeg with -f hls: init.mp4, then each segment, renamed
         // into place when complete. Every run's arguments are logged.
-        script(
+        script(&bin,
             "ffmpeg",
             format!(
                 r#"#!/bin/sh
@@ -1436,7 +1376,7 @@ done
                 log = log.display()
             ),
         )?;
-        script(
+        script(&bin,
             "ffprobe",
             r#"#!/bin/sh
 echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","codec_name":"hevc","width":64,"height":64},{"codec_type":"audio","codec_name":"eac3","channels":6,"tags":{"language":"eng","title":"Surround"}},{"codec_type":"audio","channels":2,"tags":{"language":"jpn"}}]}'
@@ -1445,16 +1385,7 @@ echo '{"format":{"duration":"100"},"streams":[{"codec_type":"video","codec_name"
         )?;
         let mut config = fixture.config(Sources::Folders(vec![fixture.media.clone()]));
         config.ffmpeg = Some(bin.join("ffmpeg"));
-        let server = Server::start(config).await?;
-        let running = Running {
-            base: format!("http://{}", server.addr()),
-            token: fixture.token.clone(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(20))
-                .build()?,
-            server,
-        };
+        let running = fixture.start_config(config, Some(Duration::from_secs(20))).await?;
         // ffprobe runs in the background; the listing fills in once it has.
         let mut film = None;
         for _ in 0..100 {
