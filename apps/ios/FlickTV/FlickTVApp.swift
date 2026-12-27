@@ -54,14 +54,7 @@ private struct TVHome: View {
                 catch { self.error = error.localizedDescription }
             }
         }
-        .alert("Remote Libraries", isPresented: Binding(
-            get: { error != nil },
-            set: { if !$0 { error = nil } }
-        )) {
-            Button("OK") { error = nil }
-        } message: {
-            Text(error ?? "")
-        }
+        .errorAlert("Remote Libraries", message: $error)
     }
 
     @ViewBuilder private var servers: some View {

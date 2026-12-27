@@ -260,3 +260,31 @@ final class LibraryStore {
         defaults.set(try? JSONEncoder().encode(positions), forKey: "positions")
     }
 }
+
+@MainActor @Observable
+final class RemoteLibraryLoader {
+    private(set) var library: RemoteLibrary?
+    private(set) var client: RemoteClient?
+    private(set) var error: String?
+    private(set) var unpaired = false
+
+    func refresh(_ server: PairedServer) async {
+        do {
+            let client = try server.client()
+            let library = try await client.library()
+            try Task.checkCancellation()
+            self.client = client
+            self.library = library
+            error = nil
+            unpaired = false
+        } catch is CancellationError {
+            return
+        } catch RemoteError.unpaired {
+            unpaired = true
+            error = RemoteError.unpaired.localizedDescription
+        } catch {
+            unpaired = false
+            self.error = error.localizedDescription
+        }
+    }
+}

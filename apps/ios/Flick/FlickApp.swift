@@ -55,14 +55,7 @@ private struct FlickHome: View {
             if scenePhase == .active { store.reloadLocal() }
         }
         .fullScreenCover(item: $playback) { PlayerScreen(request: $0) }
-        .alert("Video library", isPresented: Binding(
-            get: { fileError != nil },
-            set: { if !$0 { fileError = nil } }
-        )) {
-            Button("OK") { fileError = nil }
-        } message: {
-            Text(fileError ?? "")
-        }
+        .errorAlert("Video library", message: $fileError)
     }
 
     @ViewBuilder private var localLibrary: some View {
@@ -194,14 +187,7 @@ struct RemoteServersView: View {
                     catch { self.error = error.localizedDescription }
                 }
             }
-            .alert("Remote Libraries", isPresented: Binding(
-                get: { error != nil },
-                set: { if !$0 { error = nil } }
-            )) {
-                Button("OK") { error = nil }
-            } message: {
-                Text(error ?? "")
-            }
+            .errorAlert("Remote Libraries", message: $error)
         }
     }
 }
@@ -287,28 +273,25 @@ private struct RemoteLibraryView: View {
     let play: (PlaybackRequest) -> Void
     let pairingRevision: Int
     let pairAgain: () -> Void
-    @State private var library: RemoteLibrary?
-    @State private var client: RemoteClient?
-    @State private var error: String?
-    @State private var unpaired = false
+    @State private var loader = RemoteLibraryLoader()
 
     var body: some View {
         Group {
-            if let error {
+            if let error = loader.error {
                 ContentUnavailableView {
                     Label("Library Unavailable", systemImage: "exclamationmark.circle")
                 } description: {
                     Text(error)
                 } actions: {
-                    if unpaired {
+                    if loader.unpaired {
                         Button("Pair Again", action: pairAgain).buttonStyle(.borderedProminent)
                     }
-                    Button("Retry") { Task { await refresh() } }.buttonStyle(.bordered)
+                    Button("Retry") { Task { await loader.refresh(server) } }.buttonStyle(.bordered)
                 }
-            } else if let library, let client {
+            } else if let library = loader.library, let client = loader.client {
                 if library.videos.isEmpty {
                     ContentUnavailableView("No Videos", systemImage: "film", description: Text("This server has no videos in its library."))
-                        .refreshable { await refresh() }
+                        .refreshable { await loader.refresh(server) }
                 } else {
                     videoList(library, client)
                 }
@@ -316,10 +299,10 @@ private struct RemoteLibraryView: View {
                 ProgressView("Loading library…")
             }
         }
-        .navigationTitle(library?.serverName ?? server.name)
-        .task(id: pairingRevision) { await refresh() }
+        .navigationTitle(loader.library?.serverName ?? server.name)
+        .task(id: pairingRevision) { await loader.refresh(server) }
         .onChange(of: scenePhase) {
-            if scenePhase == .active { Task { await refresh() } }
+            if scenePhase == .active { Task { await loader.refresh(server) } }
         }
     }
 
@@ -338,7 +321,7 @@ private struct RemoteLibraryView: View {
             }
         }
         .listStyle(.plain)
-        .refreshable { await refresh() }
+        .refreshable { await loader.refresh(server) }
     }
 
     private func rows(_ videos: [RemoteVideo], library: RemoteLibrary, client: RemoteClient) -> some View {
@@ -357,26 +340,6 @@ private struct RemoteLibraryView: View {
             .buttonStyle(.plain)
             .disabled(!video.complete)
             .accessibilityIdentifier("remote-video")
-        }
-    }
-
-    private func refresh() async {
-        do {
-            let client = try server.client()
-            let library = try await client.library()
-            try Task.checkCancellation()
-            self.client = client
-            self.library = library
-            error = nil
-            unpaired = false
-        } catch is CancellationError {
-            return
-        } catch RemoteError.unpaired {
-            unpaired = true
-            error = RemoteError.unpaired.localizedDescription
-        } catch {
-            unpaired = false
-            self.error = error.localizedDescription
         }
     }
 }

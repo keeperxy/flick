@@ -154,12 +154,10 @@ final class PlayerGestureModel {
         feedback = nil
     }
 
-    @discardableResult
-    func beginHold() -> Bool {
-        guard isReady, let rate = hold.begin(currentRate: player.rate) else { return false }
+    func beginHold() {
+        guard isReady, let rate = hold.begin(currentRate: player.rate) else { return }
         player.rate = rate
         holding = true
-        return true
     }
 
     func endHold() {

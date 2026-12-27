@@ -1,5 +1,35 @@
 import AVKit
 import Observation
+import SwiftUI
+
+extension View {
+    func errorAlert(_ title: LocalizedStringKey, message: Binding<String?>) -> some View {
+        alert(title, isPresented: Binding(
+            get: { message.wrappedValue != nil },
+            set: { if !$0 { message.wrappedValue = nil } }
+        )) {
+            Button("OK") { message.wrappedValue = nil }
+        } message: {
+            Text(message.wrappedValue ?? "")
+        }
+    }
+}
+
+extension UILabel {
+    static func subtitle(style: UIFont.TextStyle, cornerRadius: CGFloat) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: style)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .white
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.8)
+        label.layer.cornerRadius = cornerRadius
+        label.clipsToBounds = true
+        label.isHidden = true
+        return label
+    }
+}
 
 struct PlaybackRequest: Identifiable {
     enum Source {

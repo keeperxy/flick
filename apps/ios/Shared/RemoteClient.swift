@@ -90,11 +90,9 @@ struct RemoteVideo: Decodable, Identifiable {
         let number: Int
     }
 
-    struct Sidecar: Decodable, Identifiable {
+    struct Sidecar: Decodable {
         let index: UInt
         let fileName: String
-
-        var id: UInt { index }
     }
 
     struct EmbeddedSubtitle: Decodable {

@@ -10,32 +10,29 @@ struct TVLibraryView: View {
     let pairingRevision: Int
     let play: (PlaybackRequest) -> Void
     let pairAgain: () -> Void
-    @State private var library: RemoteLibrary?
-    @State private var client: RemoteClient?
-    @State private var error: String?
-    @State private var unpaired = false
+    @State private var loader = RemoteLibraryLoader()
 
     var body: some View {
         Group {
-            if let error {
+            if let error = loader.error {
                 ContentUnavailableView {
                     Label("Library Unavailable", systemImage: "exclamationmark.circle")
                 } description: {
                     Text(error)
                 } actions: {
-                    if unpaired {
+                    if loader.unpaired {
                         Button("Pair Again", action: pairAgain)
                     }
-                    Button("Retry") { Task { await refresh() } }
+                    Button("Retry") { Task { await loader.refresh(server) } }
                 }
-            } else if let library, let client {
+            } else if let library = loader.library, let client = loader.client {
                 if library.videos.isEmpty {
                     ContentUnavailableView {
                         Label("No Videos", systemImage: "film")
                     } description: {
                         Text("This server has no videos in its library.")
                     } actions: {
-                        Button("Retry") { Task { await refresh() } }
+                        Button("Retry") { Task { await loader.refresh(server) } }
                     }
                 } else {
                     shelves(library, client)
@@ -44,10 +41,10 @@ struct TVLibraryView: View {
                 ProgressView("Loading library…")
             }
         }
-        .navigationTitle(library?.serverName ?? server.name)
-        .task(id: pairingRevision) { await refresh() }
+        .navigationTitle(loader.library?.serverName ?? server.name)
+        .task(id: pairingRevision) { await loader.refresh(server) }
         .onChange(of: scenePhase) {
-            if scenePhase == .active { Task { await refresh() } }
+            if scenePhase == .active { Task { await loader.refresh(server) } }
         }
     }
 
@@ -96,26 +93,6 @@ struct TVLibraryView: View {
         ) { store.record($0, for: video, on: server, client: client) }
         request.externalMetadata = InfoPanel.metadata(for: video, poster: Poster.cached(client, video))
         play(request)
-    }
-
-    private func refresh() async {
-        do {
-            let client = try server.client()
-            let library = try await client.library()
-            try Task.checkCancellation()
-            self.client = client
-            self.library = library
-            error = nil
-            unpaired = false
-        } catch is CancellationError {
-            return
-        } catch RemoteError.unpaired {
-            unpaired = true
-            error = RemoteError.unpaired.localizedDescription
-        } catch {
-            unpaired = false
-            self.error = error.localizedDescription
-        }
     }
 }
 

@@ -104,14 +104,7 @@ struct PlayerScreen: View {
         .onChange(of: scenePhase) {
             if scenePhase != .active { session.checkpoint(force: true) }
         }
-        .alert("Subtitles unavailable", isPresented: Binding(
-            get: { session.subtitleError != nil },
-            set: { if !$0 { session.subtitleError = nil } }
-        )) {
-            Button("OK") { session.subtitleError = nil }
-        } message: {
-            Text(session.subtitleError ?? "")
-        }
+        .errorAlert("Subtitles unavailable", message: $session.subtitleError)
     }
 
     /// Opens the video at the chosen quality. AVKit's full screen covers this
@@ -251,19 +244,7 @@ private struct NativePlayer: UIViewControllerRepresentable {
             recognizers = PlayerGestureRecognizers(model: gestures)
         }
 
-        let label: UILabel = {
-            let label = UILabel()
-            label.numberOfLines = 0
-            label.textAlignment = .center
-            label.font = .preferredFont(forTextStyle: .headline)
-            label.adjustsFontForContentSizeCategory = true
-            label.textColor = .white
-            label.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-            label.layer.cornerRadius = 4
-            label.clipsToBounds = true
-            label.isHidden = true
-            return label
-        }()
+        let label = UILabel.subtitle(style: .headline, cornerRadius: 4)
 
         /// AVKit pauses as its full screen closes, whether by Close or a swipe.
         /// Leaving full screen should hand playback back as it was, so a video

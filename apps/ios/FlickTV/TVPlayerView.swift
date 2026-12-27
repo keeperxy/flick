@@ -45,14 +45,7 @@ struct TVPlayerView: View {
             if scenePhase != .active { session.checkpoint(force: true) }
         }
         .onDisappear { session.close() }
-        .alert("Subtitles unavailable", isPresented: Binding(
-            get: { session.subtitleError != nil },
-            set: { if !$0 { session.subtitleError = nil } }
-        )) {
-            Button("OK") { session.subtitleError = nil }
-        } message: {
-            Text(session.subtitleError ?? "")
-        }
+        .errorAlert("Subtitles unavailable", message: $session.subtitleError)
     }
 
     private func failure(_ message: String) -> some View {
@@ -156,19 +149,7 @@ private struct TVNativePlayer: UIViewControllerRepresentable {
     @MainActor final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var close: @MainActor () -> Void = {}
         var menus: TVPlayerMenus?
-        let label: UILabel = {
-            let label = UILabel()
-            label.numberOfLines = 0
-            label.textAlignment = .center
-            label.font = .preferredFont(forTextStyle: .title3)
-            label.adjustsFontForContentSizeCategory = true
-            label.textColor = .white
-            label.backgroundColor = UIColor.black.withAlphaComponent(0.8)
-            label.layer.cornerRadius = 8
-            label.clipsToBounds = true
-            label.isHidden = true
-            return label
-        }()
+        let label = UILabel.subtitle(style: .title3, cornerRadius: 8)
 
         /// Menu with the transport bar hidden. Embedded in SwiftUI, the
         /// controller cannot dismiss itself, so close the full-screen cover.
