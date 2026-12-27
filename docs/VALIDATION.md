@@ -6,6 +6,15 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Media, transfer and client cleanup on 2026-12-27
+
+- Tenderli (Linux) passed `FLICK_AUDIO=null scripts/validate-merge.sh` at `cb9e33f`, source hash `4b5578ce1722f2dc47ddaa246ee3068b44adeaff`. Formatting, debug test compilation, all 25 test targets (1,020 passed, 60 ignored, zero failures) and `cargo check --locked --release --package flick` passed. This checks release code without producing a release executable. Transfer tests used generated fixtures and local peers.
+- `cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings` passed on Linux before the final Apple-only layer and buffer changes. Cargo still reported the platform-specific `trash` manifest warning and a future compatibility notice for `proc-macro-error2`.
+- On Mac2D2, `FLICK_AUDIO=null cargo test --locked --features runtime-shaders --all-targets --no-fail-fast` passed at `cb9e33f` (1,020 passed, 73 ignored, zero failures). Earlier all-target checks passed at `362788c`, `1a0247f` and `79dcd58`, and the test targets compiled at `549b71f`. Xcode built Flick and FlickTV for generic iOS and tvOS simulators at `13cbc16`. Android resource XML and vector geometry were checked at `138e410` without an Android SDK.
+- At `2f5fe7d`, the web client passed check-player, check-brand, sync-player, strict TypeScript 5.9.3, the Node 24 player tests and an offline Astro build of three pages. Script checks covered ShellCheck, Bash syntax, mocked macOS packaging, 14 simulated Wayland and X11 log cases, 86 byte-identical M2TS samples compared with the base revision, workflow YAML and trigger comparisons, and AT-SPI fixture setup.
+- The standalone mock harness outside the workspace still fails to compile. `cargo test --locked --offline --manifest-path apps/desktop/tests/playback_actor_backend/Cargo.toml --bin flick-actor-mock-checks` reported 83 errors at `cb9e33f` versus 87 at `ed6aef4`. Comparing sorted diagnostic headings showed four fewer missing `av_engine` errors. Missing modules such as `player_prefs` and outdated mock interfaces remain.
+- No interactive playback, physical discs, live GPU sessions, signing, distribution builds or native Windows tests were performed.
+
 ### Playback, transfer and client fixes on 2026-12-27
 
 The audit started at `5a1e0c7`. All transfer tests used generated fixtures and local peers. No public trackers or DHT were used.
