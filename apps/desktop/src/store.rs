@@ -1780,11 +1780,21 @@ mod tests {
         );
         store.shutdown().unwrap();
 
+        // Windows can report a file in a parent component as NotFound.
+        // A directory at the settings path itself exists but cannot be read as a file.
+        let unreadable = directory.path().join("unreadable.json");
+        fs::create_dir(&unreadable).unwrap();
+        let protected = Store::load_from(&unreadable);
+        assert!(
+            protected
+                .queue_save()
+                .unwrap_err()
+                .to_string()
+                .contains("Refusing to overwrite")
+        );
+
+        // A new store accepts the save, then its parent becomes unwritable.
         let parent = directory.path().join("blocked");
-        fs::write(&parent, "keep").unwrap();
-        let broken = Store::load_from(parent.join("settings.json"));
-        assert!(broken.queue_save().is_err());
-        fs::remove_file(&parent).unwrap();
         let broken = Store::load_from(parent.join("settings.json"));
         fs::write(&parent, "keep").unwrap();
         broken.queue_save().unwrap();
