@@ -952,8 +952,11 @@ impl Answerer {
             }
             TransferCommand::FetchStart { url } => {
                 self.require(Capability::Links, "link downloads")?;
-                transfers::fetch_source(&url)?;
-                match self.ask(QueryRequest::FetchStart { url, folder }).await? {
+                let source = transfers::fetch_source(&url)?;
+                match self
+                    .ask(QueryRequest::FetchStart { source, folder })
+                    .await?
+                {
                     QueryReply::FetchStarted(id) => TransferReply::FetchStarted { id },
                     _ => return Err(unexpected()),
                 }
@@ -1716,41 +1719,9 @@ mod tests {
     }
 
     #[test]
-    fn inputs_parse_with_a_key_that_matches_start_to_resolve() {
+    fn transfer_ids_must_be_lowercase_infohashes() {
         let hash = "0123456789abcdef0123456789ABCDEF01234567";
         let lower = hash.to_ascii_lowercase();
-        let parse = |text: &str| {
-            transfers::parse_input(text).map(|input| {
-                let key = transfers::input_key(&input);
-                (input, key)
-            })
-        };
-        let (input, key) = parse(hash).unwrap();
-        assert!(
-            matches!(input, flick_torrent::TorrentInput::Magnet(m) if m == format!("magnet:?xt=urn:btih:{lower}"))
-        );
-        assert_eq!(key, lower);
-        let magnet = format!("magnet:?dn=Film&xt=urn:btih:{hash}&tr=x");
-        let (input, key) = parse(&format!("  {magnet} ")).unwrap();
-        assert!(matches!(input, flick_torrent::TorrentInput::Magnet(m) if m == magnet));
-        assert_eq!(key, lower);
-        let (input, key) = parse("https://example.com/a.torrent").unwrap();
-        assert!(matches!(input, flick_torrent::TorrentInput::Url(_)));
-        assert_eq!(key, "https://example.com/a.torrent");
-        // Invalid input is 422, as the headless server answers.
-        for refused in [
-            "",
-            "http://example.com/a.torrent",
-            "/etc/passwd",
-            "base64:!!",
-            "base64:aGVsbG8=",
-        ] {
-            assert_eq!(
-                parse(refused).err().map(|e| e.status),
-                Some(422),
-                "{refused}"
-            );
-        }
         assert_eq!(infohash("nope").unwrap_err().status, 404);
         assert_eq!(infohash(hash).unwrap_err().status, 404, "ids are lowercase");
         assert_eq!(infohash(&lower).unwrap(), lower);

@@ -133,16 +133,7 @@ impl NativeVideo {
         }
         #[cfg(target_os = "windows")]
         {
-            use raw_window_handle::HasWindowHandle;
-            let parent =
-                HasWindowHandle::window_handle(window)
-                    .ok()
-                    .and_then(|handle| match handle.as_raw() {
-                        raw_window_handle::RawWindowHandle::Win32(handle) => {
-                            Some(handle.hwnd.get())
-                        }
-                        _ => None,
-                    });
+            let parent = crate::window_ext::win32_handle(window);
             match parent.map(|parent| self.window.attach(parent)) {
                 Some(Ok(())) => {}
                 Some(Err(error)) => {
@@ -226,7 +217,7 @@ impl NativeVideo {
 }
 
 #[cfg(target_os = "linux")]
-mod wayland {
+pub(crate) mod wayland {
     use anyhow::{Result, bail};
     use gpui::Window;
     use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -234,7 +225,7 @@ mod wayland {
     use std::ptr::NonNull;
 
     /// Whether the window is on X11.
-    pub(super) fn is_x11(window: &Window) -> bool {
+    pub(crate) fn is_x11(window: &Window) -> bool {
         matches!(
             HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()),
             Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))

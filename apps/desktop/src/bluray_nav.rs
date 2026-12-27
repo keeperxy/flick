@@ -397,9 +397,6 @@ api! {
 impl Api {
     fn load() -> Option<&'static Self> {
         static API: OnceLock<Api> = OnceLock::new();
-        if let Some(api) = API.get() {
-            return Some(api);
-        }
         #[cfg(target_os = "macos")]
         let names: &[&str] = &["libbluray.4.dylib"];
         // MSYS2's libbluray 1.5.0, which the Windows package carries, and
@@ -410,37 +407,7 @@ impl Api {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let names: &[&str] = &["libbluray.so.3", "libbluray.so.2", "libbluray.so"];
 
-        let mut candidates = Vec::new();
-        for name in names {
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(directory) = exe.parent()
-            {
-                #[cfg(target_os = "macos")]
-                candidates.push(directory.join("../Frameworks").join(name));
-                candidates.push(directory.join(name));
-            }
-            candidates.push(PathBuf::from(name));
-            #[cfg(target_os = "macos")]
-            for directory in ["/opt/homebrew/lib", "/usr/local/lib"] {
-                candidates.push(Path::new(directory).join(name));
-            }
-        }
-
-        for path in candidates {
-            // SAFETY: candidates are the platform library name and paths
-            // relative to the installed binary or Homebrew prefix.
-            match unsafe { Library::new(&path) }
-                .map_err(anyhow::Error::from)
-                .and_then(|library| Self::bind(library, &path))
-            {
-                Ok(api) => {
-                    let _ = API.set(api);
-                    return API.get();
-                }
-                Err(error) => tracing::debug!(?path, %error, "libbluray candidate unavailable"),
-            }
-        }
-        None
+        crate::dvd_nav::load_library(&API, names, Self::bind)
     }
 }
 
@@ -976,14 +943,17 @@ pub struct Info {
     pub size: (u16, u16),
 }
 
+fn title_at(titles: &[Title], title: u32) -> Option<&Title> {
+    if title == TITLE_FIRST_PLAY {
+        titles.last()
+    } else {
+        titles.get(title as usize)
+    }
+}
+
 impl Info {
     fn title_entry(&self) -> Option<&Title> {
-        let index = if self.title == TITLE_FIRST_PLAY {
-            self.titles.len().checked_sub(1)?
-        } else {
-            self.title as usize
-        };
-        self.titles.get(index)
+        title_at(&self.titles, self.title)
     }
 
     /// A BD-J title, whose Java program draws its own menus.
@@ -1523,12 +1493,7 @@ impl Worker {
 
     /// A BD-J title is playing, whose program acts on its own threads.
     fn bdj(&self) -> bool {
-        let index = if self.title == TITLE_FIRST_PLAY {
-            self.titles.len().saturating_sub(1)
-        } else {
-            self.title as usize
-        };
-        self.titles.get(index).is_some_and(|title| title.bdj)
+        title_at(&self.titles, self.title).is_some_and(|title| title.bdj)
     }
 
     /// The text stream `number` of the playing play item, loaded once.
@@ -1600,9 +1565,9 @@ impl Worker {
             .and_then(|number| number.checked_sub(1))
             .and_then(|index| clip?.pg.get(index));
         let text = chosen.is_some_and(ClipStream::text);
-        let subtitle = (self.subtitles_on && !text)
-            .then(|| pid(clip.map(|clip| &*clip.pg), self.subtitle))
-            .flatten();
+        let subtitle = chosen
+            .filter(|_| self.subtitles_on && !text)
+            .map(|stream| stream.pid);
         let text_streams: TextStreams = clip
             .iter()
             .flat_map(|clip| clip.pg.iter().enumerate())
@@ -1616,12 +1581,8 @@ impl Worker {
             None
         };
         let mut state = self.shared.lock();
-        if state.languages != languages {
-            state.languages = languages;
-        }
-        if state.text_streams != text_streams {
-            state.text_streams = text_streams;
-        }
+        state.languages = languages;
+        state.text_streams = text_streams;
         let changed = match (&state.text, &track) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (a, b) => a.is_some() != b.is_some(),
@@ -2170,23 +2131,7 @@ pub(crate) mod tests {
         segment: u64,
         wants: impl Fn(&Presentation, Option<&Picture>) -> bool,
     ) -> Result<Presentation> {
-        let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            if let Some(error) = disc.error() {
-                return Err(anyhow!(error));
-            }
-            let presentation = disc
-                .present(segment, 1., false)
-                .context("The segment was replaced")?;
-            if wants(&presentation, presentation.picture.as_deref()) {
-                return Ok(presentation);
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "Timed out waiting for the menu picture"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(disc, segment, 1., |p| wants(p, p.picture.as_deref()))
     }
 
     /// The fixture's button outlines: grey when normal, yellow when
@@ -2442,7 +2387,7 @@ pub(crate) mod tests {
         (count, extent)
     }
 
-    fn wait_text(
+    fn wait_for(
         disc: &Navigator,
         segment: u64,
         at: f64,
@@ -2461,7 +2406,7 @@ pub(crate) mod tests {
             }
             ensure!(
                 Instant::now() < deadline,
-                "Timed out waiting for text subtitles: {:?}",
+                "Timed out waiting for the disc presentation: {:?}",
                 presentation.streams
             );
             thread::sleep(Duration::from_millis(5));
@@ -2477,7 +2422,7 @@ pub(crate) mod tests {
         let menu = wait_segment(&disc, None).context("menu")?;
         disc.command(Command::Title(2));
         let extras = wait_segment(&disc, Some(menu)).context("Extras")?;
-        let shown = wait_text(&disc, extras, 0.5, |p| p.text.is_some())
+        let shown = wait_for(&disc, extras, 0.5, |p| p.text.is_some())
             .context("the disc's French text subtitles")?;
         assert_eq!(shown.info.title, 2);
         assert_eq!(
@@ -2530,7 +2475,7 @@ pub(crate) mod tests {
 
         // The viewer chooses English: the dialog on screen changes at once.
         disc.command(Command::TextSubtitle(2));
-        let english = wait_text(&disc, extras, 0.5, |p| p.streams.subtitle_number == 2)?;
+        let english = wait_for(&disc, extras, 0.5, |p| p.streams.subtitle_number == 2)?;
         assert!(english.streams.text && english.streams.subtitles_on);
         let english = english.text.context("English text")?;
         let (_, english_extent) = white_text(&english, 768..840);
@@ -2542,10 +2487,10 @@ pub(crate) mod tests {
 
         // Off, then on again in the middle of a dialog.
         disc.command(Command::Subtitle(None));
-        let off = wait_text(&disc, extras, 0.5, |p| !p.streams.subtitles_on)?;
+        let off = wait_for(&disc, extras, 0.5, |p| !p.streams.subtitles_on)?;
         assert!(off.text.is_none(), "hidden at once");
         disc.command(Command::TextSubtitle(3));
-        let on = wait_text(&disc, extras, 0.9, |p| {
+        let on = wait_for(&disc, extras, 0.9, |p| {
             p.streams.subtitles_on && p.streams.subtitle_number == 3
         })?;
         assert!(on.text.is_some(), "the dialog in progress shows at once");

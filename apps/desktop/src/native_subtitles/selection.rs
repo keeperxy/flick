@@ -250,9 +250,6 @@ impl Subtitles {
         let id = self.add_sidecar(path, String::new(), Some(format), true);
         self.explicit_primary = true;
         self.primary = Some(id);
-        if self.primary == self.secondary {
-            self.secondary = None;
-        }
         let path = path.to_owned();
         let send = self.send.clone();
         std::thread::spawn(move || {
@@ -496,10 +493,8 @@ impl Drop for Subtitles {
 mod tests {
     use super::*;
 
-    #[test]
-    fn switches_native_tracks_and_rejects_unsupported_selection() {
-        let (send, receive) = mpsc::channel();
-        let entry = |id, supported| Entry {
+    fn entry(id: i64, supported: bool, content: Content) -> Entry {
+        Entry {
             track: Track {
                 id,
                 kind: "sub".into(),
@@ -507,12 +502,16 @@ mod tests {
             },
             supported,
             manual: false,
-            content: Content::default(),
-        };
-        let mut subtitles = Subtitles {
-            entries: vec![entry(1, true), entry(2, true), entry(3, false)],
-            primary: Some(1),
-            automatic: Some(1),
+            content,
+        }
+    }
+
+    fn subtitles(entries: Vec<Entry>, primary: i64) -> Subtitles {
+        let (send, receive) = mpsc::channel();
+        Subtitles {
+            entries,
+            primary: Some(primary),
+            automatic: Some(primary),
             explicit_primary: false,
             secondary: None,
             delay: 0.,
@@ -520,7 +519,19 @@ mod tests {
             send,
             receive,
             cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        }
+    }
+
+    #[test]
+    fn switches_native_tracks_and_rejects_unsupported_selection() {
+        let mut subtitles = subtitles(
+            vec![
+                entry(1, true, Content::default()),
+                entry(2, true, Content::default()),
+                entry(3, false, Content::default()),
+            ],
+            1,
+        );
         assert!(subtitles.select("secondary-sid", "2"));
         assert_eq!(subtitles.secondary(), Some(2));
         assert!(!subtitles.select("sid", "3"));
@@ -537,30 +548,11 @@ mod tests {
 
     #[test]
     fn styled_primary_goes_to_libmpv_when_the_user_style_replaces_it() {
-        let (send, receive) = mpsc::channel();
-        let pending = || Content::AssPending(Arc::new(ass::Source::Script(Vec::new())), Vec::new());
-        let entry = |id, content| Entry {
-            track: Track {
-                id,
-                kind: "sub".into(),
-                ..Default::default()
-            },
-            supported: true,
-            manual: false,
-            content,
-        };
-        let mut subtitles = Subtitles {
-            entries: vec![entry(1, pending()), entry(2, Content::default())],
-            primary: Some(2),
-            automatic: Some(2),
-            explicit_primary: false,
-            secondary: None,
-            delay: 0.,
-            storage: None,
-            send,
-            receive,
-            cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        let pending = Content::AssPending(Arc::new(ass::Source::Script(Vec::new())), Vec::new());
+        let mut subtitles = subtitles(
+            vec![entry(1, true, pending), entry(2, true, Content::default())],
+            2,
+        );
         assert!(!subtitles.poll(true));
         assert!(subtitles.select("sid", "1"));
         assert!(subtitles.poll(true));

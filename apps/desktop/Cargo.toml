@@ -43,6 +43,7 @@ path = "src/main.rs"
 required-features = ["desktop"]
 
 [dependencies]
+base64.workspace = true
 encoding_rs = "0.8"
 same-file = "1"
 # Windows paths without the verbatim prefix canonicalize() adds.

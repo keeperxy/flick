@@ -154,6 +154,7 @@ impl ServerView {
 }
 
 use crate::source::RemoteSource;
+use base64::Engine as _;
 
 /// A subtitle on the server: a file next to the video, or a stream inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -872,7 +873,9 @@ impl Inner {
                     .map_or("", |remote| remote.name.as_str());
                 match delivery {
                     Delivery::Offline => {
-                        if let Some(entry) = queue_entry(&server_id, &command, unix_now()) {
+                        if let Some(entry) =
+                            queue_entry(&server_id, &command, crate::store::unix_now())
+                        {
                             result = Ok(Outcome::Queued {
                                 message: queued_message(name),
                             });
@@ -2199,18 +2202,12 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Resolved(TorrentInfo),
-    Started {
-        id: String,
-    },
     Done,
     /// The server refused a deletion because its file list is not the one
     /// confirmed; nothing was deleted. `current` is what it would delete now.
     ListChanged {
         message: String,
         current: Vec<String>,
-    },
-    FetchStarted {
-        id: u64,
     },
     Browsed(BrowseListing),
     Shared(ShareResult),
@@ -2449,7 +2446,10 @@ pub fn wire_input(input: &flick_torrent::TorrentInput) -> Result<String, String>
     use flick_torrent::TorrentInput;
     match input {
         TorrentInput::Magnet(text) | TorrentInput::Url(text) => Ok(text.trim().to_owned()),
-        TorrentInput::Bytes(bytes) => Ok(format!("base64:{}", base64(bytes))),
+        TorrentInput::Bytes(bytes) => Ok(format!(
+            "base64:{}",
+            base64::prelude::BASE64_STANDARD.encode(bytes)
+        )),
         TorrentInput::File(path) => {
             let too_large = || tr("This .torrent file is too large to send").to_owned();
             let size = std::fs::metadata(path)
@@ -2460,28 +2460,12 @@ pub fn wire_input(input: &flick_torrent::TorrentInput) -> Result<String, String>
             }
             let bytes = std::fs::read(path)
                 .map_err(|_| tr("Could not read this .torrent file").to_owned())?;
-            Ok(format!("base64:{}", base64(&bytes)))
+            Ok(format!(
+                "base64:{}",
+                base64::prelude::BASE64_STANDARD.encode(&bytes)
+            ))
         }
     }
-}
-
-/// Standard base64 with padding.
-pub fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let value = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for position in 0..4 {
-            if position <= chunk.len() {
-                text.push(ALPHABET[(value >> (18 - 6 * position) & 63) as usize] as char);
-            } else {
-                text.push('=');
-            }
-        }
-    }
-    text
 }
 
 /// A list body: a JSON array, or an object holding one array.
@@ -2826,13 +2810,13 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
             .ok()
             .map(|started| started.id.trim().to_owned())
             .filter(|id| !id.is_empty())
-            .map(|id| Outcome::Started { id })
+            .map(|_| Outcome::Done)
             .ok_or_else(|| {
                 tr("The server sent an unreadable answer. Check its downloads before starting this again")
                     .to_owned()
             }),
         (Command::FetchStart { .. }, Ok(body)) => parse_fetch_id(&body)
-            .map(|id| Outcome::FetchStarted { id })
+            .map(|_| Outcome::Done)
             .ok_or_else(|| unreadable(tr("answer"))),
         (Command::Browse { .. }, Ok(body)) => serde_json::from_slice(&body)
             .map(Outcome::Browsed)
@@ -3112,7 +3096,7 @@ impl RemoteState {
         };
         inner
             .to_queue
-            .extend(queue_entry(server_id, &command, unix_now()));
+            .extend(queue_entry(server_id, &command, crate::store::unix_now()));
         let name = inner
             .servers
             .get(server_id)
@@ -3349,12 +3333,6 @@ fn server_name(settings: &Settings, id: &str) -> String {
         .map_or_else(String::new, |server| server.name.clone())
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
 /// A name for messages; "The server" when it has none.
 fn display_name(name: &str) -> &str {
     if name.trim().is_empty() {
@@ -3515,7 +3493,7 @@ pub fn wake_target(hardware: Option<&Hardware>) -> Option<WakeTarget> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flick_remote::protocol::Video;
     use std::{
@@ -3802,24 +3780,10 @@ mod tests {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let mut words = line.split_whitespace();
-                let method = words.next().unwrap_or("").to_owned();
-                let path = words.next().unwrap_or("").to_owned();
-                let mut authorized = false;
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':')
-                        && name.eq_ignore_ascii_case("authorization")
-                    {
-                        authorized = value.trim() == protocol::bearer(TOKEN);
-                    }
-                }
+                let Some((method, path, auth, _)) = read_request(&mut reader) else {
+                    continue;
+                };
+                let authorized = auth == protocol::bearer(TOKEN);
                 let (code, kind, body) = if !authorized {
                     (401, "application/json", br#"{"message":"no"}"#.to_vec())
                 } else {
@@ -4364,12 +4328,6 @@ mod tests {
     #[test]
     fn wire_inputs_and_answers_parse() {
         use flick_torrent::TorrentInput;
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
         assert_eq!(
             wire_input(&TorrentInput::Magnet(" magnet:?xt=urn:btih:abc ".into())).unwrap(),
             "magnet:?xt=urn:btih:abc"
@@ -4526,30 +4484,10 @@ mod tests {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() {
+                let Some((method, path, auth, body)) = read_request(&mut reader) else {
                     continue;
-                }
-                let mut words = line.split_whitespace();
-                let method = words.next().unwrap_or("").to_owned();
-                let path = words.next().unwrap_or("").to_owned();
-                let (mut authorized, mut length) = (false, 0usize);
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((name, value)) = header.split_once(':') {
-                        if name.eq_ignore_ascii_case("authorization") {
-                            authorized = value.trim() == protocol::bearer(TOKEN);
-                        } else if name.eq_ignore_ascii_case("content-length") {
-                            length = value.trim().parse().unwrap();
-                        }
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
+                };
+                let authorized = auth == protocol::bearer(TOKEN);
                 if path == protocol::paths::transfers() && fake.down.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -4798,7 +4736,7 @@ mod tests {
         assert_eq!(info.files.len(), 2);
         state.start(&settings, &mini, "magnet:?xt=urn:btih:abc".into(), vec![0]);
         let (_, _, result) = command_answer(&mut state);
-        assert_eq!(result, Ok(Outcome::Started { id: "c".repeat(40) }));
+        assert_eq!(result, Ok(Outcome::Done));
         assert_eq!(
             fake.started.lock().unwrap()[0],
             protocol::StartTransfer {
@@ -4840,10 +4778,7 @@ mod tests {
         state.pause(&settings, &mini, &id);
         assert_eq!(command_answer(&mut state).2, Ok(Outcome::Done));
         state.fetch_start(&settings, &mini, " https://example.com/watch ");
-        assert_eq!(
-            command_answer(&mut state).2,
-            Ok(Outcome::FetchStarted { id: 3 })
-        );
+        assert_eq!(command_answer(&mut state).2, Ok(Outcome::Done));
         state.browse(&settings, &mini, "Media");
         let Ok(Outcome::Browsed(listing)) = command_answer(&mut state).2 else {
             panic!("expected a folder list");
@@ -4942,7 +4877,10 @@ mod tests {
     }
 
     /// Reads one request's head and body; None when the client left first.
-    fn read_request(reader: &mut BufReader<std::net::TcpStream>) -> Option<(String, String)> {
+    pub(crate) fn read_request(
+        reader: &mut BufReader<std::net::TcpStream>,
+    ) -> Option<(String, String, String, Vec<u8>)> {
+        let mut authorization = String::new();
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
         let mut words = line.split_whitespace();
@@ -4955,15 +4893,17 @@ mod tests {
             if header.trim().is_empty() {
                 break;
             }
-            if let Some((name, value)) = header.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = value.trim().parse().ok()?;
+            if let Some((name, value)) = header.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().ok()?;
+                } else if name.eq_ignore_ascii_case("authorization") {
+                    authorization = value.trim().to_owned();
+                }
             }
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).ok()?;
-        Some((method, path))
+        Some((method, path, authorization, body))
     }
 
     #[test]
@@ -4977,7 +4917,7 @@ mod tests {
                 let events = events.clone();
                 thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let Some((method, path)) = read_request(&mut reader) else {
+                    let Some((method, path, _, _)) = read_request(&mut reader) else {
                         return;
                     };
                     if (method.as_str(), path.as_str()) == ("POST", "/v1/transfers/resolve") {

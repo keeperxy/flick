@@ -80,12 +80,7 @@ pub struct TextureLayer {
 /// None on Wayland, which has a sub-surface instead (see `native_video_ui`),
 /// with `FLICK_PRESENTATION=software`, or where GPUI shares no textures.
 pub fn layer(window: &Window) -> Option<Arc<VideoLayer>> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let x11 = matches!(
-        HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()),
-        Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
-    );
-    if !x11 {
+    if !crate::native_video_ui::wayland::is_x11(window) {
         return None;
     }
     if matches!(

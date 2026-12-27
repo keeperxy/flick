@@ -388,23 +388,27 @@ pub fn fill_times(frames: &mut Vec<Frame>, frame_ns: i64, progressive_sequence: 
 
 /// A segment's frames as units for MP4 samples, from the payloads of the
 /// packets read, in file order, with their times in ns. Frames that start
-/// at or after `stop` (a byte offset into the joined payloads: where the
-/// next segment's keyframe packet starts) belong to the next segment.
+/// at or after the boundary packet belong to the next segment.
 pub fn units(
-    packets: Vec<(Vec<u8>, Option<i64>)>,
-    stop: Option<usize>,
+    packets: Vec<Unit>,
+    boundary: Option<usize>,
     frame_ns: i64,
     progressive_sequence: bool,
 ) -> Vec<Unit> {
-    let mut data = Vec::with_capacity(packets.iter().map(|(data, _)| data.len()).sum());
+    let mut data = Vec::with_capacity(packets.iter().map(|unit| unit.data.len()).sum());
     let mut marks = Vec::with_capacity(packets.len());
-    for (payload, pts) in packets {
+    for unit in packets {
+        let pts = match unit.stamp {
+            Stamp::Frame(ns) => Some(ns),
+            _ => None,
+        };
         marks.push((data.len(), pts));
-        data.extend_from_slice(&payload);
+        data.extend_from_slice(&unit.data);
     }
     let mut frames = frames(&data);
     stamp(&mut frames, &marks);
-    if let Some(stop) = stop {
+    if let Some(index) = boundary {
+        let stop = marks.get(index).map_or(data.len(), |mark| mark.0);
         frames.retain(|frame| frame.start < stop);
     }
     fill_times(&mut frames, frame_ns, progressive_sequence);
@@ -422,6 +426,18 @@ pub fn units(
 /// pictures: VLC and libmpv deinterlace pictures not flagged progressive.
 pub fn interlaced(sequence: &Sequence, pictures: &[Picture]) -> bool {
     !sequence.progressive && pictures.iter().any(|picture| !picture.progressive_frame)
+}
+
+pub fn field_order(sequence: &Sequence, pictures: &[Picture]) -> Option<bool> {
+    interlaced(sequence, pictures).then(|| {
+        pictures.first().is_none_or(|picture| {
+            if picture.is_field() {
+                picture.structure == 1
+            } else {
+                picture.top_field_first
+            }
+        })
+    })
 }
 
 /// Checks a later sequence header against the first: AVPlayer decodes with
@@ -447,32 +463,7 @@ pub fn same_format(first: &Sequence, later: &Sequence) -> Result<()> {
 pub(super) mod tests {
     use super::*;
 
-    /// Bits written most significant first.
-    #[derive(Default)]
-    struct Writer {
-        bytes: Vec<u8>,
-        bits: u32,
-    }
-
-    impl Writer {
-        fn u(&mut self, count: u32, value: u32) -> &mut Self {
-            for bit in (0..count).rev() {
-                if self.bits.is_multiple_of(8) {
-                    self.bytes.push(0);
-                }
-                let last = self.bytes.last_mut().expect("A byte was pushed");
-                *last |= (((value >> bit) & 1) as u8) << (7 - self.bits % 8);
-                self.bits += 1;
-            }
-            self
-        }
-
-        fn done(&mut self) -> Vec<u8> {
-            self.bits = 0;
-            std::mem::take(&mut self.bytes)
-        }
-    }
-
+    use crate::mkv_hls::nal::tests::Writer;
     fn start(code: u8, body: &[u8]) -> Vec<u8> {
         [&[0, 0, 1, code][..], body].concat()
     }
@@ -498,7 +489,8 @@ pub(super) mod tests {
             .u(1, 0)
             .u(1, 0)
             .u(1, 0);
-        let mut out = start(SEQUENCE, &w.done());
+        let mut out = start(SEQUENCE, &w.bytes());
+        let mut w = Writer::default();
         w.u(4, 1)
             .u(8, 0x48)
             .u(1, u32::from(progressive))
@@ -511,8 +503,9 @@ pub(super) mod tests {
             .u(1, 0)
             .u(2, 0)
             .u(5, 0);
-        out.extend(start(EXTENSION, &w.done()));
+        out.extend(start(EXTENSION, &w.bytes()));
         if let Some((dw, dh)) = display {
+            let mut w = Writer::default();
             w.u(4, 2)
                 .u(3, 1)
                 .u(1, 0)
@@ -520,7 +513,7 @@ pub(super) mod tests {
                 .u(1, 1)
                 .u(14, dh)
                 .u(3, 0);
-            out.extend(start(EXTENSION, &w.done()));
+            out.extend(start(EXTENSION, &w.bytes()));
         }
         out
     }
@@ -528,7 +521,7 @@ pub(super) mod tests {
     pub fn gop(closed: bool) -> Vec<u8> {
         let mut w = Writer::default();
         w.u(25, 0).u(1, u32::from(closed)).u(1, 0).u(5, 0);
-        start(GOP, &w.done())
+        start(GOP, &w.bytes())
     }
 
     /// A picture header and coding extension, with a slice of filler.
@@ -540,8 +533,9 @@ pub(super) mod tests {
     ) -> Vec<u8> {
         let mut w = Writer::default();
         w.u(10, temporal_reference).u(3, kind).u(16, 0xffff).u(3, 0);
-        let mut out = start(PICTURE, &w.done());
+        let mut out = start(PICTURE, &w.bytes());
         let frame = structure == 3;
+        let mut w = Writer::default();
         w.u(4, 8)
             .u(16, 0xffff)
             .u(2, 0)
@@ -556,7 +550,7 @@ pub(super) mod tests {
             .u(1, 1)
             .u(1, 0)
             .u(7, 0);
-        out.extend(start(EXTENSION, &w.done()));
+        out.extend(start(EXTENSION, &w.bytes()));
         out.extend(start(0x01, &[0x12, 0x34, 0x56]));
         out
     }
@@ -706,12 +700,17 @@ pub(super) mod tests {
     #[test]
     fn units_stop_at_the_next_segment_and_mark_i_frames() {
         let (data, starts) = open_gop();
+        let packet = |slice: &[u8], pts| Unit {
+            data: slice.to_vec(),
+            stamp: Stamp::Frame(pts),
+            key: false,
+        };
         let packets = vec![
-            (data[..starts[1]].to_vec(), Some(1_000_000_000)),
-            (data[starts[1]..starts[3]].to_vec(), Some(920_000_000)),
-            (data[starts[3]..].to_vec(), Some(1_040_000_000)),
+            packet(&data[..starts[1]], 1_000_000_000),
+            packet(&data[starts[1]..starts[3]], 920_000_000),
+            packet(&data[starts[3]..], 1_040_000_000),
         ];
-        let units = units(packets, Some(starts[3]), 40_000_000, false);
+        let units = units(packets, Some(2), 40_000_000, false);
         assert_eq!(units.len(), 3);
         assert!(units[0].key && !units[1].key);
         assert_eq!(units[1].stamp, Stamp::Frame(920_000_000));

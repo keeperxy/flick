@@ -1026,6 +1026,26 @@ struct DownloadAcceptance {
     selected: Vec<(PathBuf, usize)>,
 }
 
+/// Notify the view before verification, so the admission survives a quit while checking.
+fn accept_download(
+    events: &mpsc::Sender<Event>,
+    id: &str,
+    files: Vec<(PathBuf, usize)>,
+) -> DownloadAcceptance {
+    let selected = files
+        .into_iter()
+        .filter(|(path, _)| flick_core::library::is_video(path))
+        .collect::<Vec<_>>();
+    let _ = events.send(Event::DownloadAccepted {
+        infohash: id.to_owned(),
+        selected: selected.clone(),
+    });
+    DownloadAcceptance {
+        infohash: id.to_owned(),
+        selected,
+    }
+}
+
 async fn transfer_command(
     command: Command,
     started: Arc<Mutex<HashSet<String>>>,
@@ -1046,20 +1066,7 @@ async fn transfer_command(
                 // folder: accepting an existing transfer keeps its original root.
                 match session.selected_file_paths(&id) {
                     Ok(files) => {
-                        let admission = DownloadAcceptance {
-                            infohash: id.clone(),
-                            selected: files
-                                .into_iter()
-                                .filter(|(path, _)| flick_core::library::is_video(path))
-                                .collect(),
-                        };
-                        // Do not wait for a potentially long verification in
-                        // resume: this explicit admission must survive a quit
-                        // while the accepted transfer is still checking.
-                        let _ = events.send(Event::DownloadAccepted {
-                            infohash: admission.infohash.clone(),
-                            selected: admission.selected.clone(),
-                        });
+                        let admission = accept_download(&events, &id, files);
                         accepted = Some(admission);
                     }
                     Err(error) => {
@@ -1463,7 +1470,9 @@ impl Fetches {
             return Some(query);
         };
         let answer = match request {
-            QueryRequest::FetchStart { url, folder } => self.start_remote(url, folder, events),
+            QueryRequest::FetchStart { source, folder } => {
+                self.start_remote(source, folder, events)
+            }
             QueryRequest::FetchList => Ok(QueryReply::Fetches(
                 self.remote
                     .iter()
@@ -1506,22 +1515,12 @@ impl Fetches {
 
     fn start_remote(
         &mut self,
-        url: &str,
+        source: &FetchSource,
         folder: &std::path::Path,
         events: &mpsc::Sender<Event>,
     ) -> QueryResult {
-        let url = match fetch::web_link(url) {
-            Some(Ok(link)) => match link {
-                fetch::WebLink::Page(url) => url,
-                // yt-dlp lists and downloads an item page on its own.
-                fetch::WebLink::Archive(_) => url.trim().to_owned(),
-            },
-            Some(Err(error)) => return Err(QueryError::Invalid(format!("{error:#}"))),
-            None => {
-                return Err(QueryError::Invalid(
-                    "Enter a full web address, starting with https://".into(),
-                ));
-            }
+        let FetchSource::Page(url) = source else {
+            return Err(QueryError::Invalid("Expected a web link".into()));
         };
         let running = self
             .remote
@@ -1549,7 +1548,7 @@ impl Fetches {
         let cancel = CancellationToken::new();
         let job = tokio::spawn(fetch_job(
             id,
-            FetchSource::Page(url),
+            source.clone(),
             folder.to_owned(),
             cancel.clone(),
             events.clone(),
@@ -1703,7 +1702,7 @@ pub enum QueryRequest {
         file_index: usize,
     },
     FetchStart {
-        url: String,
+        source: FetchSource,
         folder: PathBuf,
     },
     /// The paired Flicks' link downloads, not the view's.
@@ -1988,14 +1987,9 @@ impl RemoteQueries {
             let work = async {
                 match request {
                     QueryRequest::Resolve { input, key } => Outcome::Answer(
-                        match remembered(&resolved, &key) {
-                            Some(torrent) => Ok(torrent),
-                            None => {
-                                resolve_remote(&session, input, key, peers, &resolves, &resolved)
-                                    .await
-                            }
-                        }
-                        .map(QueryReply::Resolved),
+                        resolve_remote(&session, input, key, peers, &resolves, &resolved)
+                            .await
+                            .map(QueryReply::Resolved),
                     ),
                     QueryRequest::Start {
                         input,
@@ -2003,13 +1997,8 @@ impl RemoteQueries {
                         files,
                         folder,
                     } => {
-                        let torrent = match remembered(&resolved, &key) {
-                            Some(torrent) => Ok(torrent),
-                            None => {
-                                resolve_remote(&session, input, key, peers, &resolves, &resolved)
-                                    .await
-                            }
-                        };
+                        let torrent =
+                            resolve_remote(&session, input, key, peers, &resolves, &resolved).await;
                         match torrent {
                             Ok(torrent) => Outcome::Admit(QueryKind::Admit {
                                 torrent,
@@ -2099,6 +2088,9 @@ async fn resolve_remote(
     resolves: &Arc<tokio::sync::Semaphore>,
     resolved: &Mutex<VecDeque<(String, Instant, ResolvedTorrent)>>,
 ) -> Result<ResolvedTorrent, QueryError> {
+    if let Some(torrent) = remembered(resolved, &key) {
+        return Ok(torrent);
+    }
     let _permit = resolves.clone().try_acquire_owned().map_err(|_| {
         QueryError::Busy("This Flick is already reading other torrents. Try again shortly.".into())
     })?;
@@ -2242,17 +2234,7 @@ async fn run_mutation(
             // and Downloads treat it like a local download.
             let accepted = match session.selected_file_paths(&id) {
                 Ok(files) => {
-                    let admission = DownloadAcceptance {
-                        infohash: id.clone(),
-                        selected: files
-                            .into_iter()
-                            .filter(|(path, _)| flick_core::library::is_video(path))
-                            .collect(),
-                    };
-                    let _ = events.send(Event::DownloadAccepted {
-                        infohash: admission.infohash.clone(),
-                        selected: admission.selected.clone(),
-                    });
+                    let admission = accept_download(&events, &id, files);
                     Some(admission)
                 }
                 Err(error) => {
@@ -2416,6 +2398,10 @@ async fn remove_remote(
 mod tests {
     use super::*;
 
+    fn transfer_config(root: &std::path::Path) -> TransferConfig {
+        TransferConfig::local(root.join("downloads"), root.join("state"))
+    }
+
     // Keep fixture spellings distinct from engine identities on Unix too.
     // The alias is an ancestor, so the shared files themselves stay regular.
     fn path_alias_fixture() -> anyhow::Result<(tempfile::TempDir, tempfile::TempDir)> {
@@ -2440,8 +2426,7 @@ mod tests {
         let (_fixture, root) = path_alias_fixture()?;
         let source = root.path().join("complete.mp4");
         std::fs::write(&source, vec![41; 65_537])?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let session = TransferSession::start(config).await?;
         let shared = session.share(&source, vec![]).await?;
         let (events, output) = mpsc::channel();
@@ -2541,8 +2526,7 @@ mod tests {
     async fn retry_empty_startup_republishes_authoritative_progress_each_epoch()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let (commands, receiver) = channel::unbounded_channel();
         let (events, output) = mpsc::channel();
         let streams = Arc::<StreamSource>::default();
@@ -2569,8 +2553,7 @@ mod tests {
     async fn lazy_invalid_resolve_republishes_authoritative_empty_engine_progress()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let (commands, receiver) = channel::unbounded_channel();
         let (events, output) = mpsc::channel();
         let streams = Arc::<StreamSource>::default();
@@ -2666,8 +2649,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_resolution_allows_the_next_request() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let source = root.path().join("fixture.bin");
         tokio::fs::write(&source, vec![42u8; 65_537]).await?;
         let seed = TransferSession::start(TransferConfig::local(
@@ -2728,8 +2710,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let video = root.path().join("video.mp4");
         tokio::fs::write(&video, vec![42u8; 65_537]).await?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let (commands, receiver) = channel::unbounded_channel();
         let (events, output) = mpsc::channel();
         let job = tokio::spawn(run(config, vec![], receiver, events, Arc::default()));
@@ -2861,8 +2842,7 @@ mod tests {
     async fn delayed_startup_keeps_search_fetch_and_resolution_cancellation_responsive()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let (commands, receiver) = channel::unbounded_channel();
         let (events, output) = mpsc::channel();
         let (entered, starting) = oneshot::channel();
@@ -2958,8 +2938,7 @@ mod tests {
     async fn startup_queue_is_bounded_and_shutdown_replies_to_every_deletion_waiter()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let (commands, receiver) = channel::unbounded_channel();
         let (events, _output) = mpsc::channel();
         let shutdown = CancellationToken::new();
@@ -3050,8 +3029,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn paired_flicks_cannot_fill_the_owners_queue() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let (commands, receiver) = channel::unbounded_channel();
         let (events, _output) = mpsc::channel();
         let shutdown = CancellationToken::new();
@@ -3117,8 +3095,7 @@ mod tests {
     async fn invalid_saved_ownership_stays_unknown_and_startup_failure_replies()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         std::fs::create_dir_all(&config.state_dir)?;
         std::fs::write(
             config.state_dir.join("session.json"),
@@ -3209,8 +3186,7 @@ mod tests {
     {
         use fs2::FileExt;
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         std::fs::create_dir(&config.state_dir)?;
         let lock = std::fs::File::create(config.state_dir.join("session.lock"))?;
         lock.try_lock_exclusive()?;
@@ -3247,8 +3223,7 @@ mod tests {
     async fn held_lock_reports_complete_roots_and_explicit_retry_restores() -> anyhow::Result<()> {
         use fs2::FileExt;
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let output = root.path().join("owned");
         std::fs::create_dir(&output)?;
         std::fs::write(output.join("video.mp4"), vec![41; 65_537])?;
@@ -3344,8 +3319,7 @@ mod tests {
         let output = parent.join("removed-output");
         std::fs::create_dir_all(&output)?;
         std::fs::write(output.join("video.mp4"), vec![41; 65_537])?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let seed = TransferSession::start(config.clone()).await?;
         seed.share(&output, vec![]).await?;
         seed.stop().await;
@@ -3408,8 +3382,7 @@ mod tests {
     async fn saved_roots_arrive_before_progress_and_release_retains_every_file()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let folder = root.path().join("shared");
         std::fs::create_dir(&folder)?;
         std::fs::write(folder.join("video.mp4"), vec![41; 65_537])?;
@@ -3484,8 +3457,7 @@ mod tests {
     async fn known_empty_session_releases_absent_valid_owner_but_rejects_invalid_id()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let mut services = Services::start_config(config.clone(), vec![]);
         services
             .release_for_deletion("0123456789abcdef0123456789abcdef01234567".into())
@@ -3648,8 +3620,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn queries_answer_on_their_own_channel_and_fail_after_shutdown() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let mut services = Services::start_config(config, vec![]);
         let handle = services.query_handle();
         let answer = |request| {
@@ -3676,7 +3647,10 @@ mod tests {
         ));
         assert!(matches!(
             answer(QueryRequest::FetchStart {
-                url: "ftp://example.com/a.mp4".into(),
+                source: FetchSource::Files {
+                    folder: None,
+                    files: Vec::new()
+                },
                 folder: root.path().join("links"),
             })
             .await?,
@@ -3704,8 +3678,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn direct_drop_finishes_cleanup_with_a_retained_session() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let services = Services::start_config(config.clone(), vec![]);
         let fixture = root.path().join("shutdown-fixture.mp4");
         std::fs::write(&fixture, vec![41; 65_537])?;
@@ -3737,8 +3710,7 @@ mod tests {
     async fn begin_shutdown_is_nonblocking_and_finalization_cleans_http_and_session_lock()
     -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let config =
-            TransferConfig::local(root.path().join("downloads"), root.path().join("state"));
+        let config = transfer_config(root.path());
         let mut services = Services::start_config(config.clone(), vec![]);
         let fixture = root.path().join("shutdown-fixture.mp4");
         std::fs::write(&fixture, vec![41; 65_537])?;

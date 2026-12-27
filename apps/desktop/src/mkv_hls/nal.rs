@@ -192,6 +192,24 @@ const SAR: [(u32, u32); 17] = [
     (2, 1),
 ];
 
+fn vui_prefix(b: &mut Bits<'_>) -> Result<Option<(u32, u32)>> {
+    let aspect = sample_aspect(b)?;
+    if b.bit()? {
+        b.bit()?; // overscan_appropriate
+    }
+    if b.bit()? {
+        b.skip(4)?;
+        if b.bit()? {
+            b.skip(24)?;
+        }
+    }
+    if b.bit()? {
+        b.ue()?;
+        b.ue()?;
+    }
+    Ok(aspect)
+}
+
 fn sample_aspect(bits: &mut Bits<'_>) -> Result<Option<(u32, u32)>> {
     if !bits.bit()? {
         return Ok(None);
@@ -328,20 +346,7 @@ pub fn h264_sps(nal: &[u8]) -> Result<Picture> {
     let mut aspect = None;
     let mut frame_ns = None;
     if b.bit()? {
-        aspect = sample_aspect(&mut b)?;
-        if b.bit()? {
-            b.bit()?; // overscan_appropriate
-        }
-        if b.bit()? {
-            b.skip(4)?;
-            if b.bit()? {
-                b.skip(24)?;
-            }
-        }
-        if b.bit()? {
-            b.ue()?;
-            b.ue()?;
-        }
+        aspect = vui_prefix(&mut b)?;
         if b.bit()? {
             let units = u64::from(b.u(32)?);
             let scale = u64::from(b.u(32)?);
@@ -554,20 +559,7 @@ pub fn hevc_sps(nal: &[u8]) -> Result<HevcSps> {
     let mut aspect = None;
     let mut frame_ns = None;
     if b.bit()? {
-        aspect = sample_aspect(&mut b)?;
-        if b.bit()? {
-            b.bit()?;
-        }
-        if b.bit()? {
-            b.skip(4)?;
-            if b.bit()? {
-                b.skip(24)?;
-            }
-        }
-        if b.bit()? {
-            b.ue()?;
-            b.ue()?;
-        }
+        aspect = vui_prefix(&mut b)?;
         b.skip(3)?; // neutral chroma, field_seq, frame_field_info
         if b.bit()? {
             for _ in 0..4 {

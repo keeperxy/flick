@@ -25,9 +25,8 @@
 //! If decoding fails, the engine reports it and libmpv takes over.
 
 use crate::av_deinterlace::{
-    self as shared, CMTimeGetSeconds, CMTimebaseGetRate, CMTimebaseGetTime,
-    CVPixelBufferGetIOSurface, CVPixelBufferPoolCreate, CVPixelBufferPoolCreatePixelBuffer, Gpu,
-    Item, KEPT, OpaqueTimebase, Owned,
+    CMTimeGetSeconds, CMTimebaseGetRate, CMTimebaseGetTime, CVPixelBufferGetIOSurface, Gpu, Item,
+    KEPT, OpaqueTimebase, Owned, Pool,
 };
 use crate::ffmpeg_rt::{Decoder, Picture, PixelFormat};
 use crate::mkv_hls::Local;
@@ -226,11 +225,9 @@ impl Drop for SoftwareVideo {
         autoreleasepool(|_| {
             // SAFETY: the layer is retained by this value.
             unsafe {
-                let transaction = class!(CATransaction);
-                let _: () = msg_send![transaction, begin];
-                let _: () = msg_send![transaction, setDisableActions: true];
-                let _: () = msg_send![self.layer, removeFromSuperlayer];
-                let _: () = msg_send![transaction, commit];
+                crate::video_geometry::mac::without_animation(|| {
+                    let _: () = msg_send![self.layer, removeFromSuperlayer];
+                });
                 let _: () = msg_send![self.layer, release];
             }
         });
@@ -472,11 +469,10 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
                         None
                     };
                     let surface = CVPixelBufferGetIOSurface(output.as_ref().unwrap_or(&buffer).0);
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![layer_object, setContents: surface.cast::<AnyObject>()];
-                    let _: () = msg_send![transaction, commit];
+                    crate::video_geometry::mac::without_animation(|| {
+                        let _: () =
+                            msg_send![layer_object, setContents: surface.cast::<AnyObject>()];
+                    });
                     kept.extend(output);
                     while kept.len() > KEPT * 2 {
                         kept.pop_front();
@@ -511,12 +507,6 @@ fn show(mut gpu: Gpu, item: Item, layer: Owned, state: &State) {
     drop(layer);
 }
 
-/// NV12 IOSurfaces for decoded pictures, from a pool of the pictures' size.
-#[derive(Default)]
-struct Pool {
-    pool: Option<(Owned, (usize, usize))>,
-}
-
 impl Pool {
     /// Copies `picture` into a new NV12 buffer tagged with its colors.
     ///
@@ -527,25 +517,7 @@ impl Pool {
         // SAFETY: CoreVideo objects made here and owned by `Owned`; each
         // plane is written within its locked rows and bytes per row.
         unsafe {
-            if self.pool.as_ref().is_none_or(|(_, made)| *made != size) {
-                let mut pool = std::ptr::null_mut();
-                let status = CVPixelBufferPoolCreate(
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    shared::attributes(Some(size)).cast_const().cast(),
-                    &mut pool,
-                );
-                ensure!(status == 0 && !pool.is_null(), "No pixel buffer pool");
-                self.pool = Some((Owned(pool), size));
-            }
-            let (pool, _) = self.pool.as_ref().context("No pixel buffer pool")?;
-            let mut buffer = std::ptr::null_mut();
-            ensure!(
-                CVPixelBufferPoolCreatePixelBuffer(std::ptr::null(), pool.0, &mut buffer) == 0
-                    && !buffer.is_null(),
-                "No pixel buffer"
-            );
-            let buffer = Owned(buffer);
+            let buffer = self.buffer(size)?;
             ensure!(
                 CVPixelBufferLockBaseAddress(buffer.0, 0) == 0,
                 "Could not lock a pixel buffer"

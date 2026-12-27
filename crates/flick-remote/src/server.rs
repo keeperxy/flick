@@ -1365,6 +1365,64 @@ fn etag(metadata: &std::fs::Metadata) -> String {
     format!("\"{:x}-{modified:x}\"", metadata.len())
 }
 
+fn range_response(
+    requested: Option<&HeaderValue>,
+    size: u64,
+    path: &std::path::Path,
+    tag: Option<&str>,
+) -> Result<(axum::http::response::Builder, ByteRange, u64), Box<Response>> {
+    let request = match requested {
+        Some(value) => match value.to_str() {
+            Ok(value) => parse_range(value, size),
+            Err(_) => RangeRequest::Unsatisfiable,
+        },
+        _ => RangeRequest::Full,
+    };
+    let mut response = Response::builder()
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, no-transform");
+    if let Some(tag) = tag {
+        response = response.header(header::ETAG, tag);
+    }
+    let range = match request {
+        RangeRequest::Unsatisfiable => {
+            let mut refused = error(
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "The server sends one byte range inside the file",
+            );
+            let headers = refused.headers_mut();
+            headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
+                headers.insert(header::CONTENT_RANGE, value);
+            }
+            return Err(Box::new(refused));
+        }
+        RangeRequest::Full => {
+            response = response.status(StatusCode::OK);
+            ByteRange {
+                start: 0,
+                end: size.saturating_sub(1),
+            }
+        }
+        RangeRequest::Partial(range) => {
+            response = response.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {}-{}/{size}", range.start, range.end),
+            );
+            range
+        }
+    };
+    let length = if size == 0 {
+        0
+    } else {
+        range.end - range.start + 1
+    };
+    response = response
+        .header(header::CONTENT_TYPE, library::video_mime(path))
+        .header(header::CONTENT_LENGTH, length);
+    Ok((response, range, length))
+}
+
 async fn media(
     State(state): State<Arc<AppState>>,
     UrlPath(id): UrlPath<String>,
@@ -1401,53 +1459,11 @@ async fn media(
     let range_applies = headers
         .get(header::IF_RANGE)
         .is_none_or(|value| value.to_str().is_ok_and(|value| value.trim() == tag));
-    let request = match headers.get(header::RANGE) {
-        Some(value) if range_applies => match value.to_str() {
-            Ok(value) => parse_range(value, size),
-            Err(_) => RangeRequest::Unsatisfiable,
-        },
-        _ => RangeRequest::Full,
+    let requested = headers.get(header::RANGE).filter(|_| range_applies);
+    let (response, range, length) = match range_response(requested, size, &entry.path, Some(&tag)) {
+        Ok(parts) => parts,
+        Err(refused) => return *refused,
     };
-    let mut response = Response::builder()
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::ETAG, &tag)
-        .header(header::CACHE_CONTROL, "private, no-transform");
-    let range = match request {
-        RangeRequest::Unsatisfiable => {
-            let mut refused = error(
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                "The server sends one byte range inside the file",
-            );
-            let headers = refused.headers_mut();
-            headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
-                headers.insert(header::CONTENT_RANGE, value);
-            }
-            return refused;
-        }
-        RangeRequest::Full => {
-            response = response.status(StatusCode::OK);
-            ByteRange {
-                start: 0,
-                end: size.saturating_sub(1),
-            }
-        }
-        RangeRequest::Partial(range) => {
-            response = response.status(StatusCode::PARTIAL_CONTENT).header(
-                header::CONTENT_RANGE,
-                format!("bytes {}-{}/{size}", range.start, range.end),
-            );
-            range
-        }
-    };
-    let length = if size == 0 {
-        0
-    } else {
-        range.end - range.start + 1
-    };
-    response = response
-        .header(header::CONTENT_TYPE, library::video_mime(&entry.path))
-        .header(header::CONTENT_LENGTH, length);
     let body = if method == Method::HEAD || length == 0 {
         Body::empty()
     } else {
@@ -1521,52 +1537,11 @@ async fn stream_incomplete(
         }
     };
     let size = stream.len();
-    let request = match headers.get(header::RANGE) {
-        Some(value) => match value.to_str() {
-            Ok(value) => parse_range(value, size),
-            Err(_) => RangeRequest::Unsatisfiable,
-        },
-        None => RangeRequest::Full,
-    };
-    let mut response = Response::builder()
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "private, no-transform");
-    let range = match request {
-        RangeRequest::Unsatisfiable => {
-            let mut refused = error(
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                "The server sends one byte range inside the file",
-            );
-            let headers = refused.headers_mut();
-            headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{size}")) {
-                headers.insert(header::CONTENT_RANGE, value);
-            }
-            return refused;
-        }
-        RangeRequest::Full => {
-            response = response.status(StatusCode::OK);
-            ByteRange {
-                start: 0,
-                end: size.saturating_sub(1),
-            }
-        }
-        RangeRequest::Partial(range) => {
-            response = response.status(StatusCode::PARTIAL_CONTENT).header(
-                header::CONTENT_RANGE,
-                format!("bytes {}-{}/{size}", range.start, range.end),
-            );
-            range
-        }
-    };
-    let length = if size == 0 {
-        0
-    } else {
-        range.end - range.start + 1
-    };
-    response = response
-        .header(header::CONTENT_TYPE, library::video_mime(&entry.path))
-        .header(header::CONTENT_LENGTH, length);
+    let (response, range, length) =
+        match range_response(headers.get(header::RANGE), size, &entry.path, None) {
+            Ok(parts) => parts,
+            Err(refused) => return *refused,
+        };
     if method == Method::HEAD || length == 0 {
         return response
             .body(Body::empty())
@@ -2034,9 +2009,7 @@ async fn put_progress(
             "Position and duration must be non-negative seconds",
         );
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_secs());
+    let now = crate::web::now();
     if progress.updated == 0 {
         progress.updated = now;
     }

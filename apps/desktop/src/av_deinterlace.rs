@@ -221,13 +221,13 @@ unsafe extern "C" {
     ) -> i32;
     fn CVMetalTextureGetTexture(texture: *mut c_void) -> *mut AnyObject;
     fn CVMetalTextureCacheFlush(cache: *mut c_void, options: u64);
-    pub(crate) fn CVPixelBufferPoolCreate(
+    fn CVPixelBufferPoolCreate(
         allocator: *const c_void,
         pool_attributes: *const c_void,
         buffer_attributes: *const c_void,
         pool: *mut *mut c_void,
     ) -> i32;
-    pub(crate) fn CVPixelBufferPoolCreatePixelBuffer(
+    fn CVPixelBufferPoolCreatePixelBuffer(
         allocator: *const c_void,
         pool: *mut c_void,
         buffer: *mut *mut c_void,
@@ -253,7 +253,7 @@ fn number(value: f64) -> *mut AnyObject {
 
 /// Pixel buffer attributes for NV12 frames Metal and Core Animation can
 /// use, optionally of a given size. Autoreleased.
-pub(crate) fn attributes(size: Option<(usize, usize)>) -> *mut AnyObject {
+fn attributes(size: Option<(usize, usize)>) -> *mut AnyObject {
     // SAFETY: Foundation objects made and filled here; the CoreVideo keys
     // are CFStrings, toll-free bridged with NSString.
     unsafe {
@@ -300,12 +300,47 @@ impl Drop for Owned {
     }
 }
 
+/// NV12 IOSurfaces for decoded pictures, from a pool of the pictures' size.
+#[derive(Default)]
+pub(crate) struct Pool {
+    pool: Option<(Owned, (usize, usize))>,
+}
+
+impl Pool {
+    pub(crate) fn buffer(&mut self, size: (usize, usize)) -> anyhow::Result<Owned> {
+        use anyhow::{Context, ensure};
+        // SAFETY: the pool owns a +1 reference. Each successful allocation
+        // returns an independently retained pixel buffer.
+        unsafe {
+            if self.pool.as_ref().is_none_or(|(_, made)| *made != size) {
+                let mut pool = std::ptr::null_mut();
+                let status = CVPixelBufferPoolCreate(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    attributes(Some(size)).cast_const().cast(),
+                    &mut pool,
+                );
+                ensure!(status == 0 && !pool.is_null(), "No pixel buffer pool");
+                self.pool = Some((Owned(pool), size));
+            }
+            let (pool, _) = self.pool.as_ref().context("No pixel buffer pool")?;
+            let mut buffer = std::ptr::null_mut();
+            ensure!(
+                CVPixelBufferPoolCreatePixelBuffer(std::ptr::null(), pool.0, &mut buffer) == 0
+                    && !buffer.is_null(),
+                "No pixel buffer"
+            );
+            Ok(Owned(buffer))
+        }
+    }
+}
+
 /// The Metal kernel and the buffers it draws into.
 pub(crate) struct Gpu {
     queue: Owned,
     pipeline: Owned,
     cache: Owned,
-    pool: Option<(Owned, (usize, usize))>,
+    pool: Pool,
 }
 
 impl Gpu {
@@ -356,7 +391,7 @@ impl Gpu {
                     queue: Owned(queue.cast()),
                     pipeline: Owned(pipeline.cast()),
                     cache: Owned(cache),
-                    pool: None,
+                    pool: Pool::default(),
                 })
             }
         })
@@ -409,27 +444,7 @@ impl Gpu {
                 CVPixelBufferGetWidth(source),
                 CVPixelBufferGetHeight(source),
             );
-            if self.pool.as_ref().is_none_or(|(_, made)| *made != size) {
-                let mut pool = std::ptr::null_mut();
-                let status = CVPixelBufferPoolCreate(
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    attributes(Some(size)).cast_const().cast(),
-                    &mut pool,
-                );
-                if status != 0 || pool.is_null() {
-                    return None;
-                }
-                self.pool = Some((Owned(pool), size));
-            }
-            let (pool, _) = self.pool.as_ref()?;
-            let mut target = std::ptr::null_mut();
-            if CVPixelBufferPoolCreatePixelBuffer(std::ptr::null(), pool.0, &mut target) != 0
-                || target.is_null()
-            {
-                return None;
-            }
-            let target = Owned(target);
+            let target = self.pool.buffer(size).ok()?;
             let textures = [
                 (self.texture(source, 0)?, self.texture(target.0, 0)?),
                 (self.texture(source, 1)?, self.texture(target.0, 1)?),
@@ -548,11 +563,9 @@ impl Drop for Deinterlacer {
             // the output and layer are retained by this value.
             unsafe {
                 let _: () = msg_send![self.item, removeOutput: self.output];
-                let transaction = class!(CATransaction);
-                let _: () = msg_send![transaction, begin];
-                let _: () = msg_send![transaction, setDisableActions: true];
-                let _: () = msg_send![self.layer, removeFromSuperlayer];
-                let _: () = msg_send![transaction, commit];
+                crate::video_geometry::mac::without_animation(|| {
+                    let _: () = msg_send![self.layer, removeFromSuperlayer];
+                });
                 let _: () = msg_send![self.output, release];
                 let _: () = msg_send![self.layer, release];
             }
@@ -595,12 +608,9 @@ fn run(
                         if let Some(target) = gpu.run(source.0) {
                             let target = Owned(target);
                             let surface = CVPixelBufferGetIOSurface(target.0);
-                            let transaction = class!(CATransaction);
-                            let _: () = msg_send![transaction, begin];
-                            let _: () = msg_send![transaction, setDisableActions: true];
-                            let _: () =
-                                msg_send![layer_object, setContents: surface.cast::<AnyObject>()];
-                            let _: () = msg_send![transaction, commit];
+                            crate::video_geometry::mac::without_animation(|| {
+                                let _: () = msg_send![layer_object, setContents: surface.cast::<AnyObject>()];
+                            });
                             kept.push_back(target);
                             if kept.len() > KEPT {
                                 kept.pop_front();

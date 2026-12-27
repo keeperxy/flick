@@ -3,13 +3,13 @@
 use crate::{
     bluray_nav::{self, Info, Navigator, Presentation, Streams},
     bluray_overlay::Picture,
-    dvd_player::Protocol,
+    dvd_player::{Overlay, Protocol},
     dvd_spu::Osd,
     playback::{Chapter, PlaybackSnapshot, Player, Track},
 };
 use anyhow::Result;
 use serde_json::Value;
-use std::{io::Write, sync::Arc};
+use std::sync::Arc;
 
 /// libmpv draws overlays in order of their ids: text subtitles, then the
 /// menus over them, as a disc's graphics planes stack.
@@ -94,8 +94,8 @@ pub struct Playback {
     disc: Arc<Navigator>,
     protocol: Arc<Protocol>,
     segment: Option<u64>,
-    overlays: Overlay,
-    text: Overlay,
+    overlays: Overlay<(Arc<Picture>, Osd)>,
+    text: Overlay<(Arc<Picture>, Osd)>,
     presentation: Option<Presentation>,
     /// The segment and stream choice last applied to libmpv's tracks.
     streams: Option<(u64, u64)>,
@@ -109,8 +109,8 @@ impl Playback {
             disc,
             protocol,
             segment: None,
-            overlays: Overlay::new(OVERLAY),
-            text: Overlay::new(TEXT_OVERLAY),
+            overlays: Overlay::new(OVERLAY, "flick-bluray-menu-", "Blu-ray menu"),
+            text: Overlay::new(TEXT_OVERLAY, "flick-bluray-menu-", "Blu-ray menu"),
             presentation: None,
             streams: None,
             external_subtitle: false,
@@ -224,11 +224,13 @@ impl Playback {
         } else {
             None
         };
+        let draw = |(picture, osd): &(Arc<Picture>, Osd)| picture.overlay(*osd);
         if !self.external_subtitle {
-            self.text.update(player, presentation.text.clone(), osd);
+            self.text
+                .update(player, presentation.text.clone().zip(osd), draw);
         }
         self.overlays
-            .update(player, presentation.picture.clone(), osd);
+            .update(player, presentation.picture.clone().zip(osd), draw);
         let view = View {
             disc: self.disc.clone(),
             info: presentation.info.clone(),
@@ -342,78 +344,6 @@ impl Drop for Playback {
     }
 }
 
-struct Overlay {
-    id: &'static str,
-    current: Option<(Arc<Picture>, Osd)>,
-    file: Option<tempfile::NamedTempFile>,
-}
-
-impl Overlay {
-    fn new(id: &'static str) -> Self {
-        Self {
-            id,
-            current: None,
-            file: None,
-        }
-    }
-
-    fn clear(&mut self, player: &Player) {
-        if self.file.is_some() {
-            let _ = player.command(&["overlay-remove", self.id]);
-        }
-        self.current = None;
-        self.file = None;
-    }
-
-    fn update(&mut self, player: &Player, picture: Option<Arc<Picture>>, osd: Option<Osd>) {
-        let wanted = picture.zip(osd);
-        if wanted == self.current {
-            return;
-        }
-        let Some((picture, osd)) = &wanted else {
-            self.clear(player);
-            return;
-        };
-        let Some(image) = picture.overlay(*osd) else {
-            self.clear(player);
-            return;
-        };
-        let result = (|| -> Result<_> {
-            // libmpv maps the previous file. Publish an independent file
-            // before releasing that mapping, including when resizing.
-            let mut file = tempfile::Builder::new()
-                .prefix("flick-bluray-menu-")
-                .tempfile()?;
-            file.write_all(&image.bytes)?;
-            let path = file.path().to_string_lossy();
-            player.command(&[
-                "overlay-add",
-                self.id,
-                &image.x.to_string(),
-                &image.y.to_string(),
-                &path,
-                "0",
-                "bgra",
-                &image.width.to_string(),
-                &image.height.to_string(),
-                &(image.width * 4).to_string(),
-            ])?;
-            Ok(file)
-        })();
-        self.current = wanted;
-        match result {
-            Ok(file) => self.file = Some(file),
-            Err(error) => {
-                tracing::warn!(%error, "Blu-ray menu overlay failed");
-                if self.file.is_some() {
-                    let _ = player.command(&["overlay-remove", self.id]);
-                    self.file = None;
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,20 +361,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    fn save_frame(frame: &VideoFrame, path: &Path) -> Result<()> {
-        let mut rgba = frame.pixels.clone();
-        for pixel in rgba.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        image::save_buffer(
-            path,
-            &rgba,
-            frame.width,
-            frame.height,
-            image::ColorType::Rgba8,
-        )?;
-        Ok(())
-    }
+    use crate::dvd_player::tests::save_frame;
 
     /// Drives the player as the playback actor does: a segment is
     /// presented once libmpv has loaded it, so the previous file's end
@@ -543,14 +460,7 @@ mod tests {
     #[ignore = "requires libbluray, libmpv and FLICK_TEST_BLURAY"]
     fn real_bluray_libmpv_composites_the_menu_and_plays_the_chosen_chapter() -> Result<()> {
         let disc = Arc::new(fixture()?);
-        let protocol = Arc::new(Protocol::default());
-        let player = Player::new()?;
-        player.register_protocol(bluray_nav::PROTOCOL, protocol.opener())?;
-        let mut run = Harness {
-            bluray: Playback::new(disc.clone(), protocol),
-            player,
-            loaded: false,
-        };
+        let mut run = harness(disc.clone())?;
         let output = std::env::var_os("FLICK_TEST_BLURAY_PICTURES").map(PathBuf::from);
         if let Some(output) = &output {
             std::fs::create_dir_all(output)?;
@@ -655,14 +565,7 @@ mod tests {
     #[ignore = "requires libbluray, libmpv and FLICK_TEST_BLURAY"]
     fn real_bluray_libmpv_follows_the_discs_audio_and_subtitles() -> Result<()> {
         let disc = Arc::new(fixture()?);
-        let protocol = Arc::new(Protocol::default());
-        let player = Player::new()?;
-        player.register_protocol(bluray_nav::PROTOCOL, protocol.opener())?;
-        let mut run = Harness {
-            bluray: Playback::new(disc.clone(), protocol),
-            player,
-            loaded: false,
-        };
+        let mut run = harness(disc.clone())?;
         let output = std::env::var_os("FLICK_TEST_BLURAY_PICTURES").map(PathBuf::from);
         if let Some(output) = &output {
             std::fs::create_dir_all(output)?;

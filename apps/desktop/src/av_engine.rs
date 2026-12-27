@@ -1494,11 +1494,9 @@ pub(crate) mod mac {
                     let _: () = msg_send![player, setActionAtItemEnd: 1isize];
                     let layer = PlayerLayer::new(player);
                     let host = host.raw();
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![host, addSublayer: layer.root()];
-                    let _: () = msg_send![transaction, commit];
+                    crate::video_geometry::mac::without_animation(|| {
+                        let _: () = msg_send![host, addSublayer: layer.root()];
+                    });
                     let mut engine = Self {
                         path: path.to_owned(),
                         probe,
@@ -1642,11 +1640,9 @@ pub(crate) mod mac {
                     } else {
                         list
                     };
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![self.layer.video, setFilters: list];
-                    let _: () = msg_send![transaction, commit];
+                    crate::video_geometry::mac::without_animation(|| {
+                        let _: () = msg_send![self.layer.video, setFilters: list];
+                    });
                 }
             });
         }

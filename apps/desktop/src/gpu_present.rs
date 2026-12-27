@@ -555,19 +555,17 @@ impl SharedLayer {
             // SAFETY: an explicit transaction around one property change of a
             // live layer; IOSurfaceRef is a valid layer `contents` object.
             unsafe {
-                let transaction = class!(CATransaction);
-                let _: () = msg_send![transaction, begin];
-                let _: () = msg_send![transaction, setDisableActions: true];
-                let _: () = msg_send![self.layer, setContents: surface.cast::<AnyObject>()];
-                for mirror in self
-                    .mirrors
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                {
-                    let _: () = msg_send![mirror.0, setContents: surface.cast::<AnyObject>()];
-                }
-                let _: () = msg_send![transaction, commit];
+                crate::video_geometry::mac::without_animation(|| {
+                    let _: () = msg_send![self.layer, setContents: surface.cast::<AnyObject>()];
+                    for mirror in self
+                        .mirrors
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                    {
+                        let _: () = msg_send![mirror.0, setContents: surface.cast::<AnyObject>()];
+                    }
+                });
                 CFRetain(surface);
             }
         });
@@ -591,11 +589,9 @@ impl SharedLayer {
                 // SAFETY: as in `show`; the surface stays retained while
                 // `shown` is locked.
                 unsafe {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![layer, setContents: surface.0.cast::<AnyObject>()];
-                    let _: () = msg_send![transaction, commit];
+                    crate::video_geometry::mac::without_animation(|| {
+                        let _: () = msg_send![layer, setContents: surface.0.cast::<AnyObject>()];
+                    });
                 }
             });
         }
@@ -618,12 +614,10 @@ impl SharedLayer {
         autoreleasepool(|_| {
             // SAFETY: one property change of a live layer in a transaction.
             unsafe {
-                let transaction = class!(CATransaction);
-                let _: () = msg_send![transaction, begin];
-                let _: () = msg_send![transaction, setDisableActions: true];
-                let gravity = ns_string(if fit { "resizeAspect" } else { "resize" });
-                let _: () = msg_send![self.layer, setContentsGravity: gravity];
-                let _: () = msg_send![transaction, commit];
+                crate::video_geometry::mac::without_animation(|| {
+                    let gravity = ns_string(if fit { "resizeAspect" } else { "resize" });
+                    let _: () = msg_send![self.layer, setContentsGravity: gravity];
+                });
             }
         });
     }
@@ -808,11 +802,9 @@ impl VideoView {
                 size: CGSize { width, height },
             };
             if frame != self.frame.get() {
-                let transaction = class!(CATransaction);
-                let _: () = msg_send![transaction, begin];
-                let _: () = msg_send![transaction, setDisableActions: true];
-                let _: () = msg_send![self.view, setFrame: frame];
-                let _: () = msg_send![transaction, commit];
+                crate::video_geometry::mac::without_animation(|| {
+                    let _: () = msg_send![self.view, setFrame: frame];
+                });
                 self.frame.set(frame);
             }
         }
@@ -838,50 +830,47 @@ impl VideoView {
             // SAFETY: layers made, changed and released on the main thread,
             // inside one transaction; each layer is retained once, here.
             unsafe {
-                let transaction = class!(CATransaction);
-                let _: () = msg_send![transaction, begin];
-                let _: () = msg_send![transaction, setDisableActions: true];
-                let container = *layers.container.get_or_insert_with(|| {
-                    let container: *mut AnyObject = msg_send![class!(CALayer), new];
-                    let _: () = msg_send![container, setGeometryFlipped: true];
-                    // Above AVPlayer's layer, which is added for each video.
-                    let _: () = msg_send![container, setZPosition: 1f64];
-                    let video: *mut AnyObject = msg_send![self.view, layer];
-                    let bounds: CGRect = msg_send![video, bounds];
-                    let _: () = msg_send![container, setFrame: bounds];
-                    // Width and height follow the video layer's.
-                    let _: () = msg_send![container, setAutoresizingMask: 18u32];
-                    let _: () = msg_send![video, addSublayer: container];
-                    container
-                });
-                let mut old = std::mem::take(&mut layers.shown);
-                for (order, image) in images.iter().enumerate() {
-                    let layer = match old
-                        .iter()
-                        .position(|(shown, _)| std::sync::Arc::ptr_eq(&shown.pixels, &image.pixels))
-                    {
-                        Some(index) => old.swap_remove(index).1,
-                        None => {
-                            let layer: *mut AnyObject = msg_send![class!(CALayer), new];
-                            let contents = image.cg_image();
-                            if !contents.is_null() {
-                                let _: () =
-                                    msg_send![layer, setContents: contents.cast::<AnyObject>()];
-                                CFRelease(contents.cast_const());
+                crate::video_geometry::mac::without_animation(|| {
+                    let container = *layers.container.get_or_insert_with(|| {
+                        let container: *mut AnyObject = msg_send![class!(CALayer), new];
+                        let _: () = msg_send![container, setGeometryFlipped: true];
+                        // Above AVPlayer's layer, which is added for each video.
+                        let _: () = msg_send![container, setZPosition: 1f64];
+                        let video: *mut AnyObject = msg_send![self.view, layer];
+                        let bounds: CGRect = msg_send![video, bounds];
+                        let _: () = msg_send![container, setFrame: bounds];
+                        // Width and height follow the video layer's.
+                        let _: () = msg_send![container, setAutoresizingMask: 18u32];
+                        let _: () = msg_send![video, addSublayer: container];
+                        container
+                    });
+                    let mut old = std::mem::take(&mut layers.shown);
+                    for (order, image) in images.iter().enumerate() {
+                        let layer = match old.iter().position(|(shown, _)| {
+                            std::sync::Arc::ptr_eq(&shown.pixels, &image.pixels)
+                        }) {
+                            Some(index) => old.swap_remove(index).1,
+                            None => {
+                                let layer: *mut AnyObject = msg_send![class!(CALayer), new];
+                                let contents = image.cg_image();
+                                if !contents.is_null() {
+                                    let _: () =
+                                        msg_send![layer, setContents: contents.cast::<AnyObject>()];
+                                    CFRelease(contents.cast_const());
+                                }
+                                let _: () = msg_send![container, addSublayer: layer];
+                                layer
                             }
-                            let _: () = msg_send![container, addSublayer: layer];
-                            layer
-                        }
-                    };
-                    let _: () = msg_send![layer, setFrame: image.frame];
-                    let _: () = msg_send![layer, setZPosition: order as f64];
-                    layers.shown.push((image.clone(), layer));
-                }
-                for (_, layer) in old {
-                    let _: () = msg_send![layer, removeFromSuperlayer];
-                    let _: () = msg_send![layer, release];
-                }
-                let _: () = msg_send![transaction, commit];
+                        };
+                        let _: () = msg_send![layer, setFrame: image.frame];
+                        let _: () = msg_send![layer, setZPosition: order as f64];
+                        layers.shown.push((image.clone(), layer));
+                    }
+                    for (_, layer) in old {
+                        let _: () = msg_send![layer, removeFromSuperlayer];
+                        let _: () = msg_send![layer, release];
+                    }
+                });
             }
         });
     }

@@ -205,20 +205,11 @@ fn audio_codec(stream: &Stream) -> (Option<Framing>, &'static str, Option<Vec<u8
 
 /// libavcodec's decoder for an AVI audio stream and its parameters, from
 /// its WAVEFORMATEX, for the codecs Flick can frame.
-fn audio_decoder(stream: &Stream, name: &str, config: Option<&[u8]>) -> Option<Parameters> {
-    let decoder = match name {
-        "dts" => "dca",
-        "mp2" => "mp2float",
-        "mp3" => "mp3float",
-        "ac3" => "eac3",
-        "aac" => "aac",
-        "pcm_u8" => "pcm_u8",
-        "pcm_s16le" => "pcm_s16le",
-        "pcm_s24le" => "pcm_s24le",
-        "pcm_s32le" => "pcm_s32le",
-        "pcm_f32le" => "pcm_f32le",
-        "pcm_f64le" => "pcm_f64le",
-        _ => return None,
+fn audio_decoder(stream: &Stream, name: &'static str, config: Option<&[u8]>) -> Option<Parameters> {
+    let decoder = if name.starts_with("pcm_") {
+        name
+    } else {
+        super::ts::decoder_name(name)?
     };
     let format = &stream.format;
     let channels = u16_at(format, 2);

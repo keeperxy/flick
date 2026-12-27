@@ -167,7 +167,7 @@ pub fn lpcm(data: &[u8]) -> Result<Lpcm> {
     })
 }
 
-const AAC_RATES: [u32; 13] = [
+pub(super) const AAC_RATES: [u32; 13] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
 
@@ -696,10 +696,10 @@ pub fn aac_config(config: &[u8]) -> Result<(u32, u32, u16)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn adts_frame(payload: usize, crc: bool) -> Vec<u8> {
+    pub(in crate::mkv_hls) fn adts_frame(payload: usize, crc: bool) -> Vec<u8> {
         let header = if crc { 9 } else { 7 };
         let len = header + payload;
         let mut frame = vec![

@@ -397,20 +397,6 @@ impl Remux {
         self.sound_end.map_or(self.duration, |(_, end)| end) as f64 / NS as f64
     }
 
-    pub fn fps(&self) -> f64 {
-        self.video.frame_ns.map_or(0., |ns| NS as f64 / ns as f64)
-    }
-
-    pub fn video_codec(&self) -> u32 {
-        u32::from_be_bytes(self.video.codec)
-    }
-
-    pub fn pixel_aspect(&self) -> f64 {
-        self.video
-            .pixel_aspect
-            .map_or(1., |(w, h)| f64::from(w) / f64::from(h))
-    }
-
     /// Whether the video is interlaced, for deinterlacing.
     pub fn interlaced(&self) -> bool {
         self.video.fields.is_some()
@@ -754,18 +740,7 @@ impl Remux {
                         cursor,
                     },
                 )?;
-                let last = chunks.last().map_or(CHUNK_FRAMES, |chunk| chunk.frames);
-                Ok((
-                    chunks
-                        .into_iter()
-                        .map(|chunk| Sample {
-                            data: chunk.data,
-                            pts: chunk.pts,
-                            key: true,
-                        })
-                        .collect(),
-                    u32::try_from(last)?,
-                ))
+                super::audio::samples(chunks)
             }
         }
     }
@@ -977,7 +952,7 @@ fn audio_frames(
     // Appends a frame and returns when the next one starts.
     let mut push = |ns: f64, data: Vec<u8>, samples: u32| -> Result<f64> {
         let at = ns.round() as i64;
-        let pts = snap(ticks(at, entry.rate)?, origin, entry.samples, rate);
+        let pts = snap(ticks(at, entry.rate)?, origin, entry.samples, rate)?;
         out.push((
             at,
             Sample {
@@ -1056,15 +1031,8 @@ fn audio_frames(
 /// Snaps a frame time to whole frames from the stream's first, when it is
 /// within a millisecond: container clocks (90 kHz, milliseconds) don't
 /// divide audio rates, and rounding would jitter sample durations.
-fn snap(pts: i64, origin: i64, samples: u32, rate: i64) -> i64 {
-    let samples = i64::from(samples);
-    let delta = pts - origin;
-    let nearest = (delta + delta.signum() * samples / 2) / samples * samples;
-    if (nearest - delta).abs() <= rate / 1000 {
-        origin + nearest
-    } else {
-        pts
-    }
+fn snap(pts: i64, origin: i64, samples: u32, rate: i64) -> Result<i64> {
+    super::snap_audio(pts, origin, samples, rate / 1000)
 }
 
 /// The segments to serve and where the last ends, in ns, when the sound
@@ -1166,17 +1134,8 @@ mod tests {
     use super::*;
 
     fn adts(payload: u8) -> Vec<u8> {
-        let len = 7 + 4;
-        let mut frame = vec![
-            0xff,
-            0xf1,
-            (1 << 6) | (3 << 2),
-            (2 << 6),
-            (len >> 3) as u8,
-            ((len as u8 & 7) << 5) | 0x1f,
-            0xfc,
-        ];
-        frame.extend_from_slice(&[payload; 4]);
+        let mut frame = crate::mkv_hls::frames::tests::adts_frame(4, false);
+        frame[7..].fill(payload);
         frame
     }
 
@@ -1233,10 +1192,11 @@ mod tests {
 
     #[test]
     fn snapping_keeps_gaps_and_removes_rounding() {
-        assert_eq!(snap(1025, 0, 1024, 48000), 1024);
-        assert_eq!(snap(2046, 0, 1024, 48000), 2048);
-        assert_eq!(snap(2200, 0, 1024, 48000), 2200);
-        assert_eq!(snap(-1023, 1, 1024, 48000), -1023);
+        assert_eq!(snap(1024 + 23, 0, 1024, 22_999).unwrap(), 1047);
+        assert_eq!(snap(1025, 0, 1024, 48000).unwrap(), 1024);
+        assert_eq!(snap(2046, 0, 1024, 48000).unwrap(), 2048);
+        assert_eq!(snap(2200, 0, 1024, 48000).unwrap(), 2200);
+        assert_eq!(snap(-1023, 1, 1024, 48000).unwrap(), -1023);
     }
 
     fn stream(format: AudioFormat, codec: &str, decoder: Option<&'static str>) -> AudioStream {

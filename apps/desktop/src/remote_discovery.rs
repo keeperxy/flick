@@ -763,7 +763,7 @@ impl Drop for DiscoveryState {
 mod tests {
     use super::*;
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufReader, Write},
         net::{TcpListener, TcpStream},
         sync::{
             Arc,
@@ -907,27 +907,10 @@ mod tests {
     fn serve(mut stream: TcpStream, answer: &Answer) {
         let own_port = stream.local_addr().map_or(0, |addr| addr.port());
         let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
+        let Some((method, path, _, body)) = crate::remote_client::tests::read_request(&mut reader)
+        else {
             return;
-        }
-        let mut words = line.split_whitespace();
-        let method = words.next().unwrap_or("").to_owned();
-        let path = words.next().unwrap_or("").to_owned();
-        let mut length = 0;
-        loop {
-            let mut header = String::new();
-            if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
-                break;
-            }
-            if let Some((name, value)) = header.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = value.trim().parse().unwrap_or(0);
-            }
-        }
-        let mut body = vec![0; length];
-        let _ = reader.read_exact(&mut body);
+        };
         let (code, reply) = answer(own_port, &method, &path, &String::from_utf8_lossy(&body));
         let _ = write!(
             stream,

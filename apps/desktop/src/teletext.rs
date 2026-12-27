@@ -437,10 +437,10 @@ impl Scan {
                 self.pes_done(pid, &done);
             }
             self.pes.insert(pid, payload.to_vec());
-        } else if let Some(pes) = self.pes.get_mut(&pid) {
-            if pes.len() < 65536 {
-                pes.extend_from_slice(payload);
-            }
+        } else if let Some(pes) = self.pes.get_mut(&pid)
+            && pes.len() < 65536
+        {
+            pes.extend_from_slice(payload);
         }
     }
 
@@ -870,7 +870,7 @@ mod tests {
         raw.truncate(raw.len() - 2 * 188);
         for (prefix, suffix) in [(0, 0), (4, 0), (0, 16)] {
             let mut input = vec![1, 2, 3];
-            for packet in raw.chunks_exact(188) {
+            for packet in raw.as_chunks::<188>().0 {
                 input.extend(vec![0; prefix]);
                 input.extend_from_slice(packet);
                 input.extend(vec![0; suffix]);

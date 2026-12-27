@@ -2345,6 +2345,7 @@ dependencies = [
  "accesskit_windows",
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "block2",
  "chrono",
  "directories",
@@ -2498,6 +2499,7 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "directories",
  "flick-core",
  "flick-fetch",
@@ -2525,6 +2527,7 @@ name = "flick-serve"
 version = "0.1.4"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "directories",
  "flick-fetch",

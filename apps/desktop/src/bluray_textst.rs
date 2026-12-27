@@ -108,10 +108,7 @@ pub struct SubtitleEntry {
     pub coding_type: u8,
     /// For a stream in a sub-path: the sub-path, and its sub play item.
     pub sub_path: Option<(u8, u8)>,
-    pub pid: u16,
     pub char_code: u8,
-    /// ISO 639-2, or empty.
-    pub language: String,
 }
 
 impl SubtitleEntry {
@@ -241,19 +238,15 @@ fn stream_table(table: &mut Reader) -> Result<Vec<SubtitleEntry>> {
         .map(|_| {
             let mut entry = table.block8()?;
             let kind = entry.u8()?;
-            let (sub_path, pid) = match kind {
-                1 => (None, entry.u16()?),
-                2 => {
-                    let path = entry.u8()?;
-                    let clip = entry.u8()?;
-                    (Some((path, clip)), entry.u16()?)
-                }
-                3 | 4 => {
-                    let path = entry.u8()?;
-                    (Some((path, 0)), entry.u16()?)
-                }
-                _ => (None, 0),
+            let sub_path = match kind {
+                2 => Some((entry.u8()?, entry.u8()?)),
+                3 | 4 => Some((entry.u8()?, 0)),
+                _ => None,
             };
+            // Validate the required PID even though playback selects by stream number.
+            if (1..=4).contains(&kind) {
+                entry.u16()?;
+            }
             let mut attributes = table.block8()?;
             let coding_type = attributes.u8()?;
             let char_code = if coding_type == CODING_TYPE {
@@ -261,21 +254,10 @@ fn stream_table(table: &mut Reader) -> Result<Vec<SubtitleEntry>> {
             } else {
                 0
             };
-            let code = attributes.bytes(3).unwrap_or_default();
-            let language = if code.len() == 3 && code.iter().all(u8::is_ascii_alphabetic) {
-                code.to_ascii_lowercase()
-                    .into_iter()
-                    .map(char::from)
-                    .collect()
-            } else {
-                String::new()
-            };
             Ok(SubtitleEntry {
                 coding_type,
                 sub_path,
-                pid,
                 char_code,
-                language,
             })
         })
         .collect()
@@ -963,13 +945,15 @@ fn blend(
 
 static NEXT_PICTURE: AtomicU64 = AtomicU64::new(1 << 48);
 
+type RenderedDialogs = HashMap<(usize, bool), Option<Arc<Picture>>>;
+
 /// A text stream placed on a title's timeline, with the fonts that draw it.
 pub struct Track {
     stream: Stream,
     fonts: Fonts,
     /// Each dialog's start and end in title seconds.
     times: Vec<(f64, f64)>,
-    drawn: Mutex<HashMap<(usize, bool), Option<Arc<Picture>>>>,
+    drawn: Mutex<RenderedDialogs>,
 }
 
 impl Track {
@@ -1194,16 +1178,12 @@ pub(crate) mod tests {
                         SubtitleEntry {
                             coding_type: 0x90,
                             sub_path: None,
-                            pid: 0x1200,
                             char_code: 0,
-                            language: "eng".into(),
                         },
                         SubtitleEntry {
                             coding_type: CODING_TYPE,
                             sub_path: Some((0, 0)),
-                            pid: PID,
                             char_code: 1,
-                            language: "fra".into(),
                         },
                     ],
                 },

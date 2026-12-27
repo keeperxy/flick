@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
 flick-core.workspace = true
 flick-fetch.workspace = true
 flick-torrent.workspace = true

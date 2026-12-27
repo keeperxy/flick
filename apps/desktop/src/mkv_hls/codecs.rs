@@ -1,4 +1,6 @@
+use super::frames::AAC_RATES;
 use super::mp4::Audio;
+use super::nal::Bits;
 use anyhow::{Context, Result, bail, ensure};
 use matroska_demuxer::{
     ChromaSitingHorz, ChromaSitingVert, MatrixCoefficients, Primaries, Range, TrackEntry,
@@ -273,11 +275,6 @@ pub fn vp9_config(track: &TrackEntry, first: &[u8]) -> Result<Vec<u8>> {
     ])
 }
 
-const AAC_RATES: [u32; 13] = [
-    96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
-];
-
-use super::nal::Bits;
 fn aac_rate(bits: &mut Bits<'_>) -> Result<u32> {
     let index = bits.u(4)?;
     if index == 15 {

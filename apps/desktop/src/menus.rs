@@ -175,32 +175,17 @@ pub fn recent_path(cx: &App, index: usize) -> Option<std::path::PathBuf> {
         .cloned()
 }
 
-/// Available title and chapter choices in the Playback menu.
-pub fn set_dvd(cx: &mut App, dvd: Option<(i32, i32)>) -> bool {
+/// Refresh the Playback menu once when either disc changes.
+pub fn set_discs(cx: &mut App, dvd: Option<(i32, i32)>, bluray: Option<(u32, u32)>) -> bool {
     if !cfg!(target_os = "macos")
         || cx
             .try_global::<MenuLists>()
-            .is_none_or(|lists| lists.dvd == dvd)
+            .is_none_or(|lists| lists.dvd == dvd && lists.bluray == bluray)
     {
         return false;
     }
     cx.update_global::<MenuLists, _>(|lists, cx| {
         lists.dvd = dvd;
-        cx.set_menus(menus(lists));
-    });
-    true
-}
-
-/// Available Blu-ray title and chapter choices in the Playback menu.
-pub fn set_bluray(cx: &mut App, bluray: Option<(u32, u32)>) -> bool {
-    if !cfg!(target_os = "macos")
-        || cx
-            .try_global::<MenuLists>()
-            .is_none_or(|lists| lists.bluray == bluray)
-    {
-        return false;
-    }
-    cx.update_global::<MenuLists, _>(|lists, cx| {
         lists.bluray = bluray;
         cx.set_menus(menus(lists));
     });
@@ -288,65 +273,65 @@ fn with_target(
     });
 }
 
+fn add_disc_choices(menu: &mut Vec<MenuItem>, (titles, chapters): (u32, u32), bluray: bool) {
+    for (count, chapter) in [(titles, false), (chapters, true)] {
+        if count == 0 {
+            continue;
+        }
+        let name = match (bluray, chapter) {
+            (false, false) => tr("DVD Titles"),
+            (false, true) => tr("DVD Chapters"),
+            (true, false) => tr("Blu-ray Titles"),
+            (true, true) => tr("Blu-ray Chapters"),
+        };
+        let items = (1..=count)
+            .map(|number| {
+                let label = if chapter {
+                    trf("Chapter {0}", &[&number])
+                } else if bluray {
+                    trf("Blu-ray Title {0}", &[&number])
+                } else {
+                    trf("DVD Title {0}", &[&number])
+                };
+                if bluray {
+                    MenuItem::action(label, BlurayChoice { number, chapter })
+                } else {
+                    MenuItem::action(
+                        label,
+                        DvdChoice {
+                            number: number as i32,
+                            chapter,
+                        },
+                    )
+                }
+            })
+            .collect();
+        menu.push(MenuItem::submenu(Menu {
+            name: name.into(),
+            items,
+        }));
+    }
+}
+
 fn menus(lists: &MenuLists) -> Vec<Menu> {
     let mut dvd = vec![
         MenuItem::action(tr("DVD Title Menu"), DvdTitleMenu),
         MenuItem::action(tr("DVD Root Menu"), DvdRootMenu),
     ];
     if let Some((titles, chapters)) = lists.dvd {
-        for (count, chapter) in [(titles, false), (chapters, true)] {
-            if count > 0 {
-                let name = if chapter {
-                    tr("DVD Chapters")
-                } else {
-                    tr("DVD Titles")
-                };
-                let items = (1..=count)
-                    .map(|number| {
-                        let label = if chapter {
-                            trf("Chapter {0}", &[&number])
-                        } else {
-                            trf("DVD Title {0}", &[&number])
-                        };
-                        MenuItem::action(label, DvdChoice { number, chapter })
-                    })
-                    .collect();
-                dvd.push(MenuItem::submenu(Menu {
-                    name: name.into(),
-                    items,
-                }));
-            }
-        }
+        add_disc_choices(
+            &mut dvd,
+            (titles.max(0) as u32, chapters.max(0) as u32),
+            false,
+        );
     }
     dvd.extend([
         MenuItem::separator(),
         MenuItem::action(tr("Blu-ray Top Menu"), BlurayTopMenu),
         MenuItem::action(tr("Blu-ray Pop-up Menu"), BlurayPopupMenu),
     ]);
-    if let Some((titles, chapters)) = lists.bluray {
-        for (count, chapter) in [(titles, false), (chapters, true)] {
-            if count > 0 {
-                let name = if chapter {
-                    tr("Blu-ray Chapters")
-                } else {
-                    tr("Blu-ray Titles")
-                };
-                let items = (1..=count)
-                    .map(|number| {
-                        let label = if chapter {
-                            trf("Chapter {0}", &[&number])
-                        } else {
-                            trf("Blu-ray Title {0}", &[&number])
-                        };
-                        MenuItem::action(label, BlurayChoice { number, chapter })
-                    })
-                    .collect();
-                dvd.push(MenuItem::submenu(Menu {
-                    name: name.into(),
-                    items,
-                }));
-            }
-        }
+    if let Some(counts) = lists.bluray {
+        add_disc_choices(&mut dvd, counts, true);
     }
     vec![
         Menu {

@@ -247,9 +247,6 @@ api! {
 impl Api {
     fn load() -> Option<&'static Self> {
         static API: OnceLock<Api> = OnceLock::new();
-        if let Some(api) = API.get() {
-            return Some(api);
-        }
         #[cfg(target_os = "macos")]
         let name = "libdvdnav.4.dylib";
         #[cfg(target_os = "windows")]
@@ -257,7 +254,20 @@ impl Api {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let name = "libdvdnav.so.4";
 
-        let mut candidates = Vec::new();
+        load_library(&API, &[name], Self::bind)
+    }
+}
+
+pub(crate) fn load_library<T>(
+    slot: &'static OnceLock<T>,
+    names: &[&str],
+    bind: impl Fn(Library, &Path) -> Result<T>,
+) -> Option<&'static T> {
+    if let Some(api) = slot.get() {
+        return Some(api);
+    }
+    let mut candidates = Vec::new();
+    for name in names {
         if let Ok(exe) = std::env::current_exe()
             && let Some(directory) = exe.parent()
         {
@@ -270,23 +280,23 @@ impl Api {
         for directory in ["/opt/homebrew/lib", "/usr/local/lib"] {
             candidates.push(Path::new(directory).join(name));
         }
-
-        for path in candidates {
-            // SAFETY: candidates are the platform library name and paths
-            // relative to the installed binary or Homebrew prefix.
-            match unsafe { Library::new(&path) }
-                .map_err(anyhow::Error::from)
-                .and_then(|library| Self::bind(library, &path))
-            {
-                Ok(api) => {
-                    let _ = API.set(api);
-                    return API.get();
-                }
-                Err(error) => tracing::debug!(?path, %error, "libdvdnav candidate unavailable"),
-            }
-        }
-        None
     }
+
+    for path in candidates {
+        // SAFETY: candidates are the platform library name and paths
+        // relative to the installed binary or Homebrew prefix.
+        match unsafe { Library::new(&path) }
+            .map_err(anyhow::Error::from)
+            .and_then(|library| bind(library, &path))
+        {
+            Ok(api) => {
+                let _ = slot.set(api);
+                return slot.get();
+            }
+            Err(error) => tracing::debug!(?path, %error, "Disc library candidate unavailable"),
+        }
+    }
+    None
 }
 
 /// The libdvdnav Flick uses, if it loads: its version, when it reports

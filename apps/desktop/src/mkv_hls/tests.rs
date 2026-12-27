@@ -79,10 +79,10 @@ async fn real_mkv_hls_fragments_decode_in_isolation() -> Result<()> {
     for name in FIXTURES {
         let mkv = Mkv::open(&fixture(name)).with_context(|| name)?;
         assert!((10. ..10.1).contains(&mkv.duration()));
-        assert!((mkv.fps() - 24.).abs() < 0.001);
+        assert!((mkv.video.fps() - 24.).abs() < 0.001);
         assert!((0. ..0.05).contains(&mkv.time_offset()), "{name}");
         let codec: &[u8; 4] = if name == "hevc-ac3" { b"hvc1" } else { b"avc1" };
-        assert_eq!(mkv.video_codec(), u32::from_be_bytes(*codec));
+        assert_eq!(mkv.video.video_codec(), u32::from_be_bytes(*codec));
         assert!(mkv.bitrate > 0.);
         if name == "tracks" {
             assert_eq!(
@@ -425,7 +425,7 @@ fn real_webm_mp4_configs_match_ffmpeg_and_fragments_decode() -> Result<()> {
         (&av1, b"av01", "av1", b"av1C"),
     ] {
         let mut mkv = Mkv::open(path)?;
-        assert_eq!(mkv.video_codec(), u32::from_be_bytes(*tag));
+        assert_eq!(mkv.video.video_codec(), u32::from_be_bytes(*tag));
         assert_eq!(mkv.main_audio().codec, *b"Opus");
         assert_eq!(mkv.main_audio().delay, 6_500_000);
         assert_eq!(mkv.main_audio().seek_preroll, Some(3840));

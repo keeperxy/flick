@@ -75,7 +75,11 @@ Options:
 /// Parses the arguments after the program name.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch> {
     let mut launch = Launch::default();
-    let mut args = args.into_iter();
+    parse_into(&mut launch, args.into_iter())?;
+    Ok(launch)
+}
+
+fn parse_into(launch: &mut Launch, mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let value = |args: &mut dyn Iterator<Item = OsString>, name: &str| -> Result<String> {
         args.next()
             .and_then(|value| value.into_string().ok())
@@ -119,8 +123,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch> {
             other if other.starts_with("--") && other.contains('=') => {
                 // --name=value, as many programs accept.
                 let (name, value) = other.split_once('=').unwrap_or_default();
-                let parsed = parse([OsString::from(name), OsString::from(value)])?;
-                launch.merge(parsed);
+                parse_into(
+                    launch,
+                    [OsString::from(name), OsString::from(value)].into_iter(),
+                )?;
             }
             other if other.starts_with('-') && other.len() > 1 && !Path::new(other).exists() => {
                 bail!("Unknown option {other}. Run flick --help for the options.")
@@ -128,7 +134,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch> {
             media => launch.media.push(media.to_owned()),
         }
     }
-    Ok(launch)
+    Ok(())
 }
 
 impl Launch {
@@ -139,21 +145,6 @@ impl Launch {
             media: self.media.clone(),
             ..Self::default()
         }
-    }
-
-    fn merge(&mut self, other: Launch) {
-        self.media.extend(other.media);
-        self.fullscreen |= other.fullscreen;
-        self.mute |= other.mute;
-        self.repeat |= other.repeat;
-        self.pip |= other.pip;
-        self.play_and_exit |= other.play_and_exit;
-        self.new_instance |= other.new_instance;
-        self.start = other.start.or(self.start);
-        self.volume = other.volume.or(self.volume);
-        self.speed = other.speed.or(self.speed);
-        self.sub_file = other.sub_file.or(self.sub_file.take());
-        self.audio_file = other.audio_file.or(self.audio_file.take());
     }
 
     /// Media as the running Flick or this one opens it: local paths made

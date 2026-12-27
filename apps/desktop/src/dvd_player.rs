@@ -61,7 +61,7 @@ pub struct Playback {
     segment: Option<u64>,
     audio: Option<i32>,
     audio_off: bool,
-    overlays: Overlay,
+    overlays: Overlay<(Subpicture, (u32, u32), Osd)>,
     presentation: Option<Presentation>,
 }
 
@@ -74,7 +74,7 @@ impl Playback {
             segment: None,
             audio: None,
             audio_off: false,
-            overlays: Overlay::default(),
+            overlays: Overlay::new(OVERLAY, "flick-dvd-spu-", "DVD subpicture"),
             presentation: None,
         }
     }
@@ -131,8 +131,17 @@ impl Playback {
         } else {
             None
         };
+        let wanted = presentation
+            .picture
+            .clone()
+            .zip(osd)
+            .map(|(picture, osd)| (picture, info.size, osd));
         self.overlays
-            .update(player, presentation.picture.clone(), info.size, osd);
+            .update(player, wanted, |(picture, size, osd)| {
+                picture
+                    .picture
+                    .overlay(&picture.clut, picture.highlight, *size, *osd)
+            });
         let view = View {
             disc: self.disc.clone(),
             segment,
@@ -288,54 +297,55 @@ fn dvd_audio_track(player: &Player, physical: i32) -> Option<i64> {
     })
 }
 
-#[derive(Default)]
-struct Overlay {
-    current: Option<(Subpicture, (u32, u32), Osd)>,
+pub(crate) struct Overlay<K> {
+    prefix: &'static str,
+    label: &'static str,
+    id: &'static str,
+    current: Option<K>,
     file: Option<tempfile::NamedTempFile>,
 }
 
-impl Overlay {
-    fn clear(&mut self, player: &Player) {
+impl<K: PartialEq> Overlay<K> {
+    pub(crate) fn new(id: &'static str, prefix: &'static str, label: &'static str) -> Self {
+        Self {
+            id,
+            prefix,
+            label,
+            current: None,
+            file: None,
+        }
+    }
+
+    pub(crate) fn clear(&mut self, player: &Player) {
         if self.file.is_some() {
-            let _ = player.command(&["overlay-remove", OVERLAY]);
+            let _ = player.command(&["overlay-remove", self.id]);
         }
         self.current = None;
         self.file = None;
     }
 
-    fn update(
+    pub(crate) fn update(
         &mut self,
         player: &Player,
-        picture: Option<Subpicture>,
-        size: (u32, u32),
-        osd: Option<Osd>,
+        wanted: Option<K>,
+        draw: impl FnOnce(&K) -> Option<crate::dvd_spu::Overlay>,
     ) {
-        let wanted = picture.zip(osd).map(|(picture, osd)| (picture, size, osd));
         if wanted == self.current {
             return;
         }
-        let Some((picture, size, osd)) = &wanted else {
-            self.clear(player);
-            return;
-        };
-        let Some(image) = picture
-            .picture
-            .overlay(&picture.clut, picture.highlight, *size, *osd)
-        else {
+        let Some(image) = wanted.as_ref().and_then(draw) else {
             self.clear(player);
             return;
         };
         let result = (|| -> Result<_> {
             // libmpv maps the previous file. Publish an independent file
             // before releasing that mapping, including when resizing.
-            let mut file = tempfile::Builder::new()
-                .prefix("flick-dvd-spu-")
-                .tempfile()?;
+            let mut file = tempfile::Builder::new().prefix(self.prefix).tempfile()?;
             file.write_all(&image.bytes)?;
             let path = file.path().to_string_lossy();
             player.command(&[
                 "overlay-add",
-                OVERLAY,
+                self.id,
                 &image.x.to_string(),
                 &image.y.to_string(),
                 &path,
@@ -351,9 +361,9 @@ impl Overlay {
         match result {
             Ok(file) => self.file = Some(file),
             Err(error) => {
-                tracing::warn!(%error, "DVD subpicture overlay failed");
+                tracing::warn!(%error, "{} overlay failed", self.label);
                 if self.file.is_some() {
-                    let _ = player.command(&["overlay-remove", OVERLAY]);
+                    let _ = player.command(&["overlay-remove", self.id]);
                     self.file = None;
                 }
             }
@@ -362,7 +372,7 @@ impl Overlay {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         dvd_nav::{ButtonInput, tests::fixture},
@@ -375,7 +385,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    fn save_frame(frame: &VideoFrame, path: &Path) -> Result<()> {
+    pub(crate) fn save_frame(frame: &VideoFrame, path: &Path) -> Result<()> {
         let mut rgba = frame.pixels.clone();
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);

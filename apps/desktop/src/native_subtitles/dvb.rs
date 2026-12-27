@@ -144,14 +144,7 @@ impl Default for Clut {
 /// decoder reads it. Y' of zero is fully transparent.
 fn color(y: u8, cr: u8, cb: u8, transparency: u8) -> [u8; 4] {
     let alpha = if y == 0 { 0 } else { 255 - transparency };
-    let y = (i32::from(y) - 16) * 298;
-    let cr = i32::from(cr) - 128;
-    let cb = i32::from(cb) - 128;
-    let channel = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u8;
-    let r = channel(y + 409 * cr);
-    let g = channel(y - 100 * cb - 208 * cr);
-    let b = channel(y + 516 * cb);
-    rgba(r, g, b, alpha)
+    super::bitmap::color(y, cr, cb, alpha, false)
 }
 
 #[derive(Clone)]

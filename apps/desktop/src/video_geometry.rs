@@ -208,6 +208,18 @@ pub mod mac {
     use objc2::{class, msg_send};
     use std::cell::Cell;
 
+    /// Apply layer changes synchronously on the calling thread.
+    pub(crate) fn without_animation(change: impl FnOnce()) {
+        // SAFETY: CATransaction keeps a separate transaction stack per thread.
+        unsafe {
+            let transaction = class!(CATransaction);
+            let _: () = msg_send![transaction, begin];
+            let _: () = msg_send![transaction, setDisableActions: true];
+            change();
+            let _: () = msg_send![transaction, commit];
+        }
+    }
+
     #[repr(C)]
     pub struct AffineTransform {
         pub a: f64,
@@ -274,17 +286,15 @@ pub mod mac {
                 // SAFETY: main-thread Core Animation transaction and live
                 // layers.
                 unsafe {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    if !old.is_null() && old != overlay {
-                        let _: () = msg_send![old, removeFromSuperlayer];
-                    }
-                    if !overlay.is_null() {
-                        let _: () = msg_send![self.video, addSublayer: overlay];
-                        self.fit_overlay();
-                    }
-                    let _: () = msg_send![transaction, commit];
+                    without_animation(|| {
+                        if !old.is_null() && old != overlay {
+                            let _: () = msg_send![old, removeFromSuperlayer];
+                        }
+                        if !overlay.is_null() {
+                            let _: () = msg_send![self.video, addSublayer: overlay];
+                            self.fit_overlay();
+                        }
+                    });
                 }
             });
         }
@@ -339,11 +349,9 @@ pub mod mac {
                 }
                 let needs_layout: bool = msg_send![host, needsLayout];
                 if needs_layout {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![host, layoutIfNeeded];
-                    let _: () = msg_send![transaction, commit];
+                    without_animation(|| {
+                        let _: () = msg_send![host, layoutIfNeeded];
+                    });
                 }
                 msg_send![self.stage, bounds]
             };
@@ -370,77 +378,75 @@ pub mod mac {
             autoreleasepool(|_| {
                 // SAFETY: main-thread Core Animation transaction and live layers.
                 unsafe {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    if move_stage {
-                        let _: () = msg_send![self.stage, setFrame: area];
-                    }
-                    let (clip, size, center, [a, b, c, d], clips, gravity) = match layout {
-                        Some(layout) => (
-                            layout.visible,
-                            layout.layer_size,
-                            layout.position,
-                            layout.transform,
-                            layout.clips,
-                            "AVLayerVideoGravityResize",
-                        ),
-                        None => {
-                            let (w, h) = (area.size.width * scale, area.size.height * scale);
-                            (
-                                Rect {
-                                    x: 0.,
-                                    y: 0.,
-                                    width: w,
-                                    height: h,
-                                },
-                                (w, h),
-                                (w / 2., h / 2.),
-                                [1., 0., 0., 1.],
-                                false,
-                                "AVLayerVideoGravityResizeAspect",
-                            )
+                    without_animation(|| {
+                        if move_stage {
+                            let _: () = msg_send![self.stage, setFrame: area];
                         }
-                    };
-                    let clip_frame = CGRect {
-                        origin: CGPoint {
-                            x: clip.x / scale,
-                            // CALayer's y axis grows up.
-                            y: area.size.height - (clip.y + clip.height) / scale,
-                        },
-                        size: CGSize {
-                            width: clip.width / scale,
-                            height: clip.height / scale,
-                        },
-                    };
-                    let bounds = CGRect {
-                        origin: CGPoint::default(),
-                        size: CGSize {
-                            width: size.0 / scale,
-                            height: size.1 / scale,
-                        },
-                    };
-                    let position = CGPoint {
-                        x: (center.0 - clip.x) / scale,
-                        y: (clip.y + clip.height - center.1) / scale,
-                    };
-                    let transform = AffineTransform {
-                        a,
-                        b: -b,
-                        c: -c,
-                        d,
-                        tx: 0.,
-                        ty: 0.,
-                    };
-                    let gravity = crate::av_engine::mac::ns_string(gravity);
-                    let _: () = msg_send![self.clip, setFrame: clip_frame];
-                    let _: () = msg_send![self.clip, setMasksToBounds: clips];
-                    let _: () = msg_send![self.video, setBounds: bounds];
-                    let _: () = msg_send![self.video, setPosition: position];
-                    let _: () = msg_send![self.video, setAffineTransform: transform];
-                    let _: () = msg_send![self.video, setVideoGravity: gravity];
-                    self.fit_overlay();
-                    let _: () = msg_send![transaction, commit];
+                        let (clip, size, center, [a, b, c, d], clips, gravity) = match layout {
+                            Some(layout) => (
+                                layout.visible,
+                                layout.layer_size,
+                                layout.position,
+                                layout.transform,
+                                layout.clips,
+                                "AVLayerVideoGravityResize",
+                            ),
+                            None => {
+                                let (w, h) = (area.size.width * scale, area.size.height * scale);
+                                (
+                                    Rect {
+                                        x: 0.,
+                                        y: 0.,
+                                        width: w,
+                                        height: h,
+                                    },
+                                    (w, h),
+                                    (w / 2., h / 2.),
+                                    [1., 0., 0., 1.],
+                                    false,
+                                    "AVLayerVideoGravityResizeAspect",
+                                )
+                            }
+                        };
+                        let clip_frame = CGRect {
+                            origin: CGPoint {
+                                x: clip.x / scale,
+                                // CALayer's y axis grows up.
+                                y: area.size.height - (clip.y + clip.height) / scale,
+                            },
+                            size: CGSize {
+                                width: clip.width / scale,
+                                height: clip.height / scale,
+                            },
+                        };
+                        let bounds = CGRect {
+                            origin: CGPoint::default(),
+                            size: CGSize {
+                                width: size.0 / scale,
+                                height: size.1 / scale,
+                            },
+                        };
+                        let position = CGPoint {
+                            x: (center.0 - clip.x) / scale,
+                            y: (clip.y + clip.height - center.1) / scale,
+                        };
+                        let transform = AffineTransform {
+                            a,
+                            b: -b,
+                            c: -c,
+                            d,
+                            tx: 0.,
+                            ty: 0.,
+                        };
+                        let gravity = crate::av_engine::mac::ns_string(gravity);
+                        let _: () = msg_send![self.clip, setFrame: clip_frame];
+                        let _: () = msg_send![self.clip, setMasksToBounds: clips];
+                        let _: () = msg_send![self.video, setBounds: bounds];
+                        let _: () = msg_send![self.video, setPosition: position];
+                        let _: () = msg_send![self.video, setAffineTransform: transform];
+                        let _: () = msg_send![self.video, setVideoGravity: gravity];
+                        self.fit_overlay();
+                    });
                 }
             });
         }
@@ -451,11 +457,9 @@ pub mod mac {
             autoreleasepool(|_| {
                 // SAFETY: balances new, on the main thread.
                 unsafe {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    let _: () = msg_send![self.stage, removeFromSuperlayer];
-                    let _: () = msg_send![transaction, commit];
+                    without_animation(|| {
+                        let _: () = msg_send![self.stage, removeFromSuperlayer];
+                    });
                     let _: () = msg_send![self.stage, release];
                 }
             });

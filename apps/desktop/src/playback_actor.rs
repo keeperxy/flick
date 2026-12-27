@@ -387,36 +387,28 @@ impl PlayerProxy {
         Ok(())
     }
 
+    fn replace(&self, work: Work) -> Result<()> {
+        self.native.close();
+        self.shared.lock().transition(work)?;
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
     pub fn load(&self, source: &str) -> Result<()> {
         ensure!(
             !source.is_empty() && !source.contains('\0'),
             "Invalid video source"
         );
-        self.native.close();
-        self.shared
-            .lock()
-            .transition(Work::load(source.to_owned()))?;
-        self.shared.wake.notify_one();
-        Ok(())
+        self.replace(Work::load(source.to_owned()))
     }
 
     #[cfg(target_os = "macos")]
     pub fn load_capture(&self, source: &str, device: crate::capture_mac::Device) -> Result<()> {
-        self.native.close();
-        self.shared
-            .lock()
-            .transition(Work::Load(source.to_owned(), Some(device)))?;
-        self.shared.wake.notify_one();
-        Ok(())
+        self.replace(Work::Load(source.to_owned(), Some(device)))
     }
 
     pub fn load_dvd(&self, disc: dvd_nav::Navigator) -> Result<()> {
-        self.native.close();
-        self.shared
-            .lock()
-            .transition(Work::LoadDvd(Arc::new(disc)))?;
-        self.shared.wake.notify_one();
-        Ok(())
+        self.replace(Work::LoadDvd(Arc::new(disc)))
     }
 
     pub fn dvd(&self) -> Option<dvd_player::View> {
@@ -424,12 +416,7 @@ impl PlayerProxy {
     }
 
     pub fn load_bluray(&self, disc: bluray_nav::Navigator) -> Result<()> {
-        self.native.close();
-        self.shared
-            .lock()
-            .transition(Work::LoadBluray(Arc::new(disc)))?;
-        self.shared.wake.notify_one();
-        Ok(())
+        self.replace(Work::LoadBluray(Arc::new(disc)))
     }
 
     pub fn bluray(&self) -> Option<bluray_player::View> {

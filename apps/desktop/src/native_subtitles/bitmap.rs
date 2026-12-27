@@ -55,6 +55,19 @@ impl Bitmap {
     }
 }
 
+pub(super) fn color(y: u8, cr: u8, cb: u8, alpha: u8, hd: bool) -> [u8; 4] {
+    let y = (i32::from(y) - 16) * 298;
+    let cr = i32::from(cr) - 128;
+    let cb = i32::from(cb) - 128;
+    let (blue, green_b, green_r, red) = if hd {
+        (541, 55, 136, 459)
+    } else {
+        (516, 100, 208, 409)
+    };
+    let rgb = [y + blue * cb, y - green_b * cb - green_r * cr, y + red * cr];
+    premultiply(rgb.map(|v| ((v + 128) >> 8).clamp(0, 255) as u8), alpha)
+}
+
 pub fn premultiply(color: [u8; 3], alpha: u8) -> [u8; 4] {
     let [b, g, r] = color.map(|channel| scale(channel, alpha));
     [b, g, r, alpha]

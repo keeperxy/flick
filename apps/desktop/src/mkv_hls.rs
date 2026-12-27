@@ -361,22 +361,6 @@ impl Mkv {
         self.shift as f64 / NS_PER_SECOND as f64
     }
 
-    pub fn video_codec(&self) -> u32 {
-        u32::from_be_bytes(self.video.codec)
-    }
-
-    pub fn pixel_aspect(&self) -> f64 {
-        self.video
-            .pixel_aspect
-            .map_or(1., |(w, h)| f64::from(w) / f64::from(h))
-    }
-
-    pub fn fps(&self) -> f64 {
-        self.video
-            .frame_ns
-            .map_or(0., |ns| NS_PER_SECOND as f64 / ns as f64)
-    }
-
     /// The default track's sample entry.
     #[cfg(test)]
     fn main_audio(&self) -> &Audio {
@@ -894,6 +878,22 @@ pub enum Local {
     Packets(Box<packets::Remux>),
 }
 
+impl Video {
+    pub fn video_codec(&self) -> u32 {
+        u32::from_be_bytes(self.codec)
+    }
+
+    pub fn pixel_aspect(&self) -> f64 {
+        self.pixel_aspect
+            .map_or(1., |(w, h)| f64::from(w) / f64::from(h))
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.frame_ns
+            .map_or(0., |ns| NS_PER_SECOND as f64 / ns as f64)
+    }
+}
+
 impl Local {
     fn packets(
         (demux, description): (impl packets::Demux, packets::Description),
@@ -947,25 +947,23 @@ impl Local {
         }
     }
 
-    pub fn video_codec(&self) -> u32 {
+    fn video(&self) -> &Video {
         match self {
-            Self::Mkv(mkv) => mkv.video_codec(),
-            Self::Packets(remux) => remux.video_codec(),
+            Self::Mkv(mkv) => &mkv.video,
+            Self::Packets(remux) => &remux.video,
         }
+    }
+
+    pub fn video_codec(&self) -> u32 {
+        self.video().video_codec()
     }
 
     pub fn pixel_aspect(&self) -> f64 {
-        match self {
-            Self::Mkv(mkv) => mkv.pixel_aspect(),
-            Self::Packets(remux) => remux.pixel_aspect(),
-        }
+        self.video().pixel_aspect()
     }
 
     pub fn fps(&self) -> f64 {
-        match self {
-            Self::Mkv(mkv) => mkv.fps(),
-            Self::Packets(remux) => remux.fps(),
-        }
+        self.video().fps()
     }
 
     /// Whether the video is interlaced and AVPlayer gets it as fields.
@@ -1094,10 +1092,14 @@ impl Source for Local {
 }
 
 fn audio_time(pts: i64, start: i64, samples: u32, scale: i64, rate: u32) -> Result<i64> {
+    snap_audio(pts, start, samples, ticks(scale, rate)?.max(1))
+}
+
+fn snap_audio(pts: i64, start: i64, samples: u32, tolerance: i64) -> Result<i64> {
     let samples = i128::from(samples);
     let delta = i128::from(pts) - i128::from(start);
     let nearest = ((delta + delta.signum() * (samples / 2)) / samples) * samples;
-    if (nearest - delta).abs() <= i128::from(ticks(scale, rate)?.max(1)) {
+    if (nearest - delta).abs() <= i128::from(tolerance) {
         Ok(i64::try_from(i128::from(start) + nearest)?)
     } else {
         Ok(pts)

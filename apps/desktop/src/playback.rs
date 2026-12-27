@@ -1654,40 +1654,20 @@ impl Player {
     /// Read only frequently changing scalar properties. Tracks and chapters
     /// are empty; use cached_snapshot or snapshot for complete metadata.
     pub fn scalar_snapshot(&self) -> PlaybackSnapshot {
-        let number = |name, fallback| {
-            self.property(name)
+        let mut snapshot = PlaybackSnapshot {
+            pixel_aspect: self
+                .property("video-params/par")
                 .and_then(|value| value.parse::<f64>().ok())
                 .filter(|value| value.is_finite())
-                .unwrap_or(fallback)
+                .unwrap_or(1.0),
+            ..Default::default()
         };
-        let flag = |name| self.property(name).as_deref() == Some("yes");
-        // ab-loop-a/b read "no" when unset.
-        let point = |name| {
-            self.property(name)
-                .and_then(|value| value.parse::<f64>().ok())
-                .filter(|value| value.is_finite())
-        };
-        PlaybackSnapshot {
-            pixel_aspect: number("video-params/par", 1.0),
-            paused: flag("pause"),
-            position: number("time-pos", 0.0).max(0.0),
-            duration: number("duration", 0.0).max(0.0),
-            volume: number("volume", 100.0),
-            muted: flag("mute"),
-            speed: number("speed", 1.0),
-            tracks: Vec::new(),
-            eof: flag("eof-reached"),
-            chapters: Vec::new(),
-            loop_start: point("ab-loop-a"),
-            loop_end: point("ab-loop-b"),
-            audio_delay: number("audio-delay", 0.0),
-            sub_delay: number("sub-delay", 0.0),
-            loop_file: looping(self.property("loop-file").as_deref()),
-            secondary_sid: self
-                .property("secondary-sid")
-                .and_then(|id| id.parse().ok()),
-            buffering: flag("paused-for-cache"),
+        for &name in OBSERVED_PROPERTIES {
+            if !matches!(name, "track-list" | "chapter-list") {
+                update_cached_property(&mut snapshot, name, self.property(name).as_deref());
+            }
         }
+        snapshot
     }
 
     /// No native calls: returns the latest observed state. Call poll_events
@@ -1831,12 +1811,16 @@ impl Player {
 
     /// The video's display size after aspect correction, once known.
     pub fn video_size(&self) -> Option<(u32, u32)> {
-        let dimension = |name| {
-            self.property(name)
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| *value > 0)
-        };
-        Some((dimension("video-params/dw")?, dimension("video-params/dh")?))
+        Some((
+            self.dimension("video-params/dw")?,
+            self.dimension("video-params/dh")?,
+        ))
+    }
+
+    fn dimension(&self, name: &str) -> Option<u32> {
+        self.property(name)
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0)
     }
 
     /// The media information panel's rows for the playing video.
@@ -1863,14 +1847,9 @@ impl Player {
 
     /// The size of the picture after filters, such as a turn.
     pub fn display_size(&self) -> Option<(u32, u32)> {
-        let dimension = |name| {
-            self.property(name)
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| *value > 0)
-        };
         Some((
-            dimension("video-out-params/dw")?,
-            dimension("video-out-params/dh")?,
+            self.dimension("video-out-params/dw")?,
+            self.dimension("video-out-params/dh")?,
         ))
     }
 
@@ -3329,22 +3308,20 @@ impl Backend {
     }
 }
 
-/// Makes libmpv's OpenGL renderer for `handle`, with its own context
-/// current on this thread.
-#[cfg(target_os = "macos")]
-fn start_gpu_backend(
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn create_gl_renderer(
     api: &Api,
     handle: *mut c_void,
-    layer: Arc<crate::gpu_present::SharedLayer>,
-) -> Result<Backend> {
+    get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    display: RenderParam,
+) -> Result<*mut c_void> {
     #[repr(C)]
     struct GlInit {
         get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
         context: *mut c_void,
     }
-    let context = crate::gpu_present::GlContext::new()?;
     let mut init = GlInit {
-        get_proc_address: crate::gpu_present::GlContext::proc_address,
+        get_proc_address,
         context: ptr::null_mut(),
     };
     let mut params = [
@@ -3356,14 +3333,34 @@ fn start_gpu_backend(
             kind: 2, // OPENGL_INIT_PARAMS: mpv_opengl_init_params*
             data: (&raw mut init).cast(),
         },
+        display,
         RenderParam::end(),
     ];
     let mut renderer = ptr::null_mut();
     // SAFETY: the handle is live; params outlive the call; the context is
-    // current on this thread, as libmpv requires.
+    // current on this thread. Linux callers keep their display alive until
+    // the renderer is freed.
     let code = unsafe { (api.render_create)(&mut renderer, handle, params.as_mut_ptr()) };
     api.check(code, "Create the OpenGL video renderer")?;
     ensure!(!renderer.is_null(), "libmpv returned no OpenGL renderer");
+    Ok(renderer)
+}
+
+/// Makes libmpv's OpenGL renderer for `handle`, with its own context
+/// current on this thread.
+#[cfg(target_os = "macos")]
+fn start_gpu_backend(
+    api: &Api,
+    handle: *mut c_void,
+    layer: Arc<crate::gpu_present::SharedLayer>,
+) -> Result<Backend> {
+    let context = crate::gpu_present::GlContext::new()?;
+    let renderer = create_gl_renderer(
+        api,
+        handle,
+        crate::gpu_present::GlContext::proc_address,
+        RenderParam::end(),
+    )?;
     Ok(Backend::Gpu {
         renderer,
         presenter: crate::gpu_present::Presenter::new(context),
@@ -3376,11 +3373,6 @@ fn start_gpu_backend(
 /// its context current on this thread.
 #[cfg(target_os = "linux")]
 fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> Result<Backend> {
-    #[repr(C)]
-    struct GlInit {
-        get_proc_address: extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
-        context: *mut c_void,
-    }
     // Dropped on failure, on this thread, as it must be. The display is
     // the one libmpv's VAAPI decoder opens its own on, so decoded frames
     // can be imported into OpenGL without a copy: GPUI's wl_display
@@ -3408,30 +3400,7 @@ fn start_gpu_backend(api: &Api, handle: *mut c_void, layer: Arc<VideoLayer>) -> 
             )
         }
     };
-    let mut init = GlInit {
-        get_proc_address: proc_address,
-        context: ptr::null_mut(),
-    };
-    let mut params = [
-        RenderParam {
-            kind: 1, // API_TYPE: char*
-            data: c"opengl".as_ptr().cast_mut().cast(),
-        },
-        RenderParam {
-            kind: 2, // OPENGL_INIT_PARAMS: mpv_opengl_init_params*
-            data: (&raw mut init).cast(),
-        },
-        display,
-        RenderParam::end(),
-    ];
-    let mut renderer = ptr::null_mut();
-    // SAFETY: the handle is live; params outlive the call; the context is
-    // current on this thread, as libmpv requires. Each display outlives
-    // the renderer: GPUI's for the app's life, the X display until the
-    // presenter drops, after the renderer is freed.
-    let code = unsafe { (api.render_create)(&mut renderer, handle, params.as_mut_ptr()) };
-    api.check(code, "Create the OpenGL video renderer")?;
-    ensure!(!renderer.is_null(), "libmpv returned no OpenGL renderer");
+    let renderer = create_gl_renderer(api, handle, proc_address, display)?;
     Ok(Backend::Gpu {
         renderer,
         presenter,
@@ -3590,9 +3559,8 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::thread;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn chapter_lists_parse_sort_and_skip_invalid_entries() {
@@ -4251,28 +4219,6 @@ mod tests {
         Ok(())
     }
 
-    struct SubtitleFixture(PathBuf);
-
-    impl SubtitleFixture {
-        fn new() -> Result<Self> {
-            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-            let path = std::env::temp_dir()
-                .join(format!("flick-playback-{}-{stamp}.srt", std::process::id()));
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
-            file.write_all(b"1\n00:00:00,000 --> 00:00:03,000\nFlick subtitle integration test\n")?;
-            Ok(Self(path))
-        }
-    }
-
-    impl Drop for SubtitleFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
     /// Exercise native output allocation above both former presentation limits.
     #[test]
     #[ignore = "requires native libmpv and FLICK_TEST_VIDEO"]
@@ -4384,7 +4330,7 @@ mod tests {
         ) -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
-                poll_ok(&player)?;
+                poll_ok(player)?;
                 player.set_render_target(size.0, size.1);
                 while let Ok((tag, frame)) = frames.try_recv() {
                     let frame = frame.map_err(anyhow::Error::msg)?;
@@ -4557,7 +4503,7 @@ mod tests {
             let generation = player.frame_generation();
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
-                poll_ok(&player)?;
+                poll_ok(player)?;
                 player.set_render_target(640, 360);
                 if let Some((tag, frame)) = next_frame(frames, Duration::from_millis(10)) {
                     let frame = frame.map_err(anyhow::Error::msg)?;
@@ -5257,7 +5203,12 @@ mod tests {
     fn real_lifecycle_replacement_subtitles_and_eof() -> Result<()> {
         let clip = std::env::var("FLICK_TEST_VIDEO")?;
         ensure!(PathBuf::from(&clip).is_file(), "Test clip does not exist");
-        let subtitle = SubtitleFixture::new()?;
+        let folder = tempfile::tempdir()?;
+        let subtitle = folder.path().join("flick.srt");
+        std::fs::write(
+            &subtitle,
+            b"1\n00:00:00,000 --> 00:00:03,000\nFlick subtitle integration test\n",
+        )?;
         for _ in 0..4 {
             let player = Player::new()?;
             for _ in 0..3 {
@@ -5316,7 +5267,6 @@ mod tests {
             player.command(&[
                 "sub-add",
                 subtitle
-                    .0
                     .to_str()
                     .context("Temporary subtitle path must be UTF-8")?,
                 "select",

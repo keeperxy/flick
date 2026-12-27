@@ -767,31 +767,19 @@ pub fn input_key(input: &TorrentInput) -> String {
 }
 
 /// Standard base64 with optional padding and no line breaks.
+/// Older clients may send redundant padding or non-zero discarded bits.
 pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim().trim_end_matches('=');
-    let value = |byte: u8| -> Option<u32> {
-        Some(match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        } as u32)
+    use base64::{
+        Engine as _, alphabet,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
     };
-    if text.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 2);
-    for chunk in text.as_bytes().chunks(4) {
-        let mut group = 0u32;
-        for (i, byte) in chunk.iter().enumerate() {
-            group |= value(*byte)? << (18 - 6 * i);
-        }
-        let bytes = group.to_be_bytes();
-        out.extend_from_slice(&bytes[1..chunk.len()]);
-    }
-    Some(out)
+    const DECODER: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+            .with_decode_allow_trailing_bits(true),
+    );
+    DECODER.decode(text.trim().trim_end_matches('=')).ok()
 }
 
 /// A resolved torrent as `POST /v1/transfers/resolve` answers it.
@@ -2056,6 +2044,9 @@ mod tests {
 
     #[test]
     fn base64_round_trips_standard_alphabet() {
+        assert_eq!(decode_base64(" Zg=== ").unwrap(), b"f");
+        assert_eq!(decode_base64("Zh").unwrap(), b"f");
+        assert!(decode_base64("Z=g").is_none());
         assert_eq!(decode_base64("").unwrap(), b"");
         assert_eq!(decode_base64("Zg==").unwrap(), b"f");
         assert_eq!(decode_base64("Zm8=").unwrap(), b"fo");
@@ -2070,6 +2061,12 @@ mod tests {
     #[test]
     fn inputs_are_magnets_hashes_https_or_torrent_bytes_only() {
         let hash = "0123456789abcdef0123456789abcdef01234567";
+        let magnet = format!("magnet:?dn=Film&xt=urn:btih:{}&tr=x", hash.to_uppercase());
+        let input = parse_input(&format!("  {magnet} ")).unwrap();
+        assert_eq!(input_key(&input), hash);
+        assert!(matches!(input,TorrentInput::Magnet(value) if value == magnet));
+        let url = "https://example.com/a.torrent";
+        assert_eq!(input_key(&parse_input(url).unwrap()), url);
         assert!(matches!(
             parse_input(&hash.to_ascii_uppercase()),
             Ok(TorrentInput::Magnet(m)) if m == format!("magnet:?xt=urn:btih:{hash}")
@@ -2095,6 +2092,7 @@ mod tests {
             "https://user:pw@example.com/a.torrent",
             "file:///a.torrent",
             "base64:!!!!",
+            "base64:aGVsbG8=",
             "base64:Zm9v",
             "magnet:?xt=urn:btih:nothex",
         ] {

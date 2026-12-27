@@ -124,6 +124,13 @@ pub fn codec_name(track: &TrackEntry) -> Option<&'static str> {
         ("A_MPEG/L3", _) => "mp3",
         ("A_MPEG/L2", _) => "mp2",
         ("A_MPEG/L1", _) => "mp1",
+        ("A_PCM/FLOAT/IEEE", bits) if bits != 64 => "pcm_f32le",
+        (id, bits) => return pcm_decoder(id, bits),
+    })
+}
+
+fn pcm_decoder(id: &str, bits: u64) -> Option<&'static str> {
+    Some(match (id, bits) {
         ("A_PCM/INT/LIT", 8) => "pcm_u8",
         ("A_PCM/INT/LIT", 16) => "pcm_s16le",
         ("A_PCM/INT/LIT", 24) => "pcm_s24le",
@@ -132,7 +139,7 @@ pub fn codec_name(track: &TrackEntry) -> Option<&'static str> {
         ("A_PCM/INT/BIG", 24) => "pcm_s24be",
         ("A_PCM/INT/BIG", 32) => "pcm_s32be",
         ("A_PCM/FLOAT/IEEE", 64) => "pcm_f64le",
-        ("A_PCM/FLOAT/IEEE", _) => "pcm_f32le",
+        ("A_PCM/FLOAT/IEEE", 32) => "pcm_f32le",
         _ => return None,
     })
 }
@@ -168,25 +175,7 @@ pub fn decoder(track: &TrackEntry) -> Option<Parameters> {
         "A_MPEG/L1" => "mp1float",
         "A_AC3" => "ac3",
         "A_EAC3" => "eac3",
-        "A_PCM/INT/LIT" => match bits {
-            8 => "pcm_u8",
-            16 => "pcm_s16le",
-            24 => "pcm_s24le",
-            32 => "pcm_s32le",
-            _ => return None,
-        },
-        "A_PCM/INT/BIG" => match bits {
-            16 => "pcm_s16be",
-            24 => "pcm_s24be",
-            32 => "pcm_s32be",
-            _ => return None,
-        },
-        "A_PCM/FLOAT/IEEE" => match bits {
-            32 => "pcm_f32le",
-            64 => "pcm_f64le",
-            _ => return None,
-        },
-        _ => return None,
+        id => pcm_decoder(id, u64::from(bits))?,
     };
     Some(Parameters {
         decoder,
@@ -413,19 +402,23 @@ impl Decoded {
                 cursor: &mut self.cursor,
             },
         )?;
-        let last = chunks.last().map_or(CHUNK_FRAMES, |chunk| chunk.frames);
-        Ok((
-            chunks
-                .into_iter()
-                .map(|chunk| Sample {
-                    data: chunk.data,
-                    pts: chunk.pts,
-                    key: true,
-                })
-                .collect(),
-            u32::try_from(last)?,
-        ))
+        samples(chunks)
     }
+}
+
+pub(super) fn samples(chunks: Vec<audio_transcode::Chunk>) -> Result<(Vec<Sample>, u32)> {
+    let last = chunks.last().map_or(CHUNK_FRAMES, |chunk| chunk.frames);
+    Ok((
+        chunks
+            .into_iter()
+            .map(|chunk| Sample {
+                data: chunk.data,
+                pts: chunk.pts,
+                key: true,
+            })
+            .collect(),
+        u32::try_from(last)?,
+    ))
 }
 
 /// One Matroska track's packets, read a segment at a time.

@@ -253,55 +253,53 @@ mod mac {
                 // SAFETY: live layers on the main thread, changed inside one
                 // transaction; each picture layer is retained until cleared.
                 unsafe {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    for tile in &mut self.tiles {
-                        let layer: *mut AnyObject = match picture {
-                            Picture::Surface => {
-                                let layer: *mut AnyObject = msg_send![class!(CALayer), new];
-                                let _: () =
-                                    msg_send![layer, setContentsGravity: ns_string("resize")];
-                                set_black(layer);
-                                layer
+                    crate::video_geometry::mac::without_animation(|| {
+                        for tile in &mut self.tiles {
+                            let layer: *mut AnyObject = match picture {
+                                Picture::Surface => {
+                                    let layer: *mut AnyObject = msg_send![class!(CALayer), new];
+                                    let _: () =
+                                        msg_send![layer, setContentsGravity: ns_string("resize")];
+                                    set_black(layer);
+                                    layer
+                                }
+                                Picture::Player(player) => {
+                                    let player = PlayerLayer::new(player as *mut AnyObject);
+                                    let layer = player.root();
+                                    tile.player = Some(player);
+                                    layer
+                                }
+                            };
+                            let columns = f64::from(self.grid.columns);
+                            let rows = f64::from(self.grid.rows);
+                            // Wall-sized, offset so this window's part shows; the
+                            // layer's y axis grows upward, so the top row is
+                            // offset furthest down.
+                            let up = rows - 1. - f64::from(tile.row);
+                            for (attribute, source, scale) in [
+                                (WIDTH, WIDTH, columns),
+                                (HEIGHT, HEIGHT, rows),
+                                (MIN_X, WIDTH, -f64::from(tile.column)),
+                                (MIN_Y, HEIGHT, -up),
+                            ] {
+                                let constraint: *mut AnyObject = msg_send![
+                                    class!(CAConstraint),
+                                    constraintWithAttribute: attribute,
+                                    relativeTo: ns_string("superlayer"),
+                                    attribute: source,
+                                    scale: scale,
+                                    offset: 0.0f64
+                                ];
+                                let _: () = msg_send![layer, addConstraint: constraint];
                             }
-                            Picture::Player(player) => {
-                                let player = PlayerLayer::new(player as *mut AnyObject);
-                                let layer = player.root();
-                                tile.player = Some(player);
-                                layer
+                            let _: () = msg_send![tile.frame, addSublayer: layer];
+                            let _: () = msg_send![tile.frame, setNeedsLayout];
+                            tile.picture = layer;
+                            if picture == Picture::Surface {
+                                self.layer.add_mirror(layer);
                             }
-                        };
-                        let columns = f64::from(self.grid.columns);
-                        let rows = f64::from(self.grid.rows);
-                        // Wall-sized, offset so this window's part shows; the
-                        // layer's y axis grows upward, so the top row is
-                        // offset furthest down.
-                        let up = rows - 1. - f64::from(tile.row);
-                        for (attribute, source, scale) in [
-                            (WIDTH, WIDTH, columns),
-                            (HEIGHT, HEIGHT, rows),
-                            (MIN_X, WIDTH, -f64::from(tile.column)),
-                            (MIN_Y, HEIGHT, -up),
-                        ] {
-                            let constraint: *mut AnyObject = msg_send![
-                                class!(CAConstraint),
-                                constraintWithAttribute: attribute,
-                                relativeTo: ns_string("superlayer"),
-                                attribute: source,
-                                scale: scale,
-                                offset: 0.0f64
-                            ];
-                            let _: () = msg_send![layer, addConstraint: constraint];
                         }
-                        let _: () = msg_send![tile.frame, addSublayer: layer];
-                        let _: () = msg_send![tile.frame, setNeedsLayout];
-                        tile.picture = layer;
-                        if picture == Picture::Surface {
-                            self.layer.add_mirror(layer);
-                        }
-                    }
-                    let _: () = msg_send![transaction, commit];
+                    });
                 }
             });
             self.showing = Some(picture);
@@ -321,21 +319,19 @@ mod mac {
             autoreleasepool(|_| {
                 // SAFETY: picture layers retained by `show`, released once.
                 unsafe {
-                    let transaction = class!(CATransaction);
-                    let _: () = msg_send![transaction, begin];
-                    let _: () = msg_send![transaction, setDisableActions: true];
-                    for tile in &mut self.tiles {
-                        if tile.picture.is_null() {
-                            continue;
+                    crate::video_geometry::mac::without_animation(|| {
+                        for tile in &mut self.tiles {
+                            if tile.picture.is_null() {
+                                continue;
+                            }
+                            if tile.player.take().is_none() {
+                                self.layer.remove_mirror(tile.picture);
+                                let _: () = msg_send![tile.picture, removeFromSuperlayer];
+                                let _: () = msg_send![tile.picture, release];
+                            }
+                            tile.picture = std::ptr::null_mut();
                         }
-                        if tile.player.take().is_none() {
-                            self.layer.remove_mirror(tile.picture);
-                            let _: () = msg_send![tile.picture, removeFromSuperlayer];
-                            let _: () = msg_send![tile.picture, release];
-                        }
-                        tile.picture = std::ptr::null_mut();
-                    }
-                    let _: () = msg_send![transaction, commit];
+                    });
                 }
             });
             self.showing = None;

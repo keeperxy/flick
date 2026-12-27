@@ -7,6 +7,7 @@
 mod common;
 
 use anyhow::{Context, Result, ensure};
+use base64::Engine as _;
 use flick_remote::{
     auth,
     ids::Salt,
@@ -42,23 +43,6 @@ fn content(len: usize) -> Vec<u8> {
     (0..len)
         .map(|i| ((i.wrapping_mul(31) ^ (i >> 9)) % 251) as u8)
         .collect()
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let mut group = [0u8; 3];
-        group[..chunk.len()].copy_from_slice(chunk);
-        let n = u32::from_be_bytes([0, group[0], group[1], group[2]]);
-        for i in 0..chunk.len() + 1 {
-            out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-        }
-        for _ in chunk.len()..3 {
-            out.push('=');
-        }
-    }
-    out
 }
 
 /// A loopback session sharing `source`.
@@ -650,7 +634,7 @@ async fn remote_download_resolves_progresses_pauses_completes_and_removes() -> R
             let by_bytes: TorrentInfo = headless
                 .request(Method::POST, &paths::transfers_resolve())
                 .json(&json!({
-                    "input": format!("base64:{}", base64(seed.shared.torrent_bytes()))
+                    "input": format!("base64:{}", base64::prelude::BASE64_STANDARD.encode(seed.shared.torrent_bytes()))
                 }))
                 .send()
                 .await?

@@ -3904,7 +3904,7 @@ impl Flick {
         let Some(player) = &self.player else {
             return Duration::from_millis(if on_network { 75 } else { 500 });
         };
-        let dvd_menu_changed = crate::menus::set_dvd(
+        let disc_menu_changed = crate::menus::set_discs(
             cx,
             player.dvd().map(|dvd| {
                 (
@@ -3912,9 +3912,6 @@ impl Flick {
                     dvd.info.title_info().map_or(0, |title| title.parts),
                 )
             }),
-        );
-        let bluray_menu_changed = crate::menus::set_bluray(
-            cx,
             player.bluray().map(|bluray| {
                 let chapters = if bluray.info.interactive() {
                     0
@@ -3924,7 +3921,7 @@ impl Flick {
                 (bluray.info.title_count(), chapters)
             }),
         );
-        let mut changed = cast_changed || dvd_menu_changed || bluray_menu_changed;
+        let mut changed = cast_changed || disc_menu_changed;
         let mut errors = Vec::new();
         let mut ended = None;
         let mut advanced = None;

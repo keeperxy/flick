@@ -941,17 +941,4 @@ mod tests {
         assert_eq!((overlay.width, overlay.height), (8, 4));
         assert_eq!(&overlay.bytes[12..20], &[255, 255, 255, 255, 0, 0, 0, 0]);
     }
-
-    #[test]
-    fn maps_window_points_to_the_graphics_plane() {
-        // 1920 × 1080 graphics in a 4:3 window: bars above and below.
-        let boxed = osd(800, 600, 0, 75);
-        assert_eq!(boxed.dvd_point(0.5, 0.5, (1920, 1080)), Some((960, 540)));
-        assert_eq!(boxed.dvd_point(0.25, 0.125, (1920, 1080)), Some((480, 0)));
-        assert_eq!(boxed.dvd_point(0.5, 0.05, (1920, 1080)), None);
-        // A wide window: bars at the sides.
-        let pillar = osd(1600, 600, 266, 0);
-        assert_eq!(pillar.dvd_point(0.1, 0.5, (1920, 1080)), None);
-        assert_eq!(pillar.dvd_point(0.5, 0.5, (1920, 1080)), Some((960, 540)));
-    }
 }

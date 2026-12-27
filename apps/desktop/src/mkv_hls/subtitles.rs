@@ -94,10 +94,6 @@ impl SubtitleTrack {
     pub fn number(&self) -> u64 {
         self.number
     }
-
-    pub fn private(&self) -> &[u8] {
-        &self.private
-    }
 }
 
 pub fn tracks(tracks: &[TrackEntry]) -> Result<Vec<SubtitleTrack>> {
@@ -138,7 +134,7 @@ pub struct SubtitleScan {
     pub(super) end: u64,
 }
 
-enum Decoder {
+pub(super) enum Decoder {
     Text(Format, Vec<Cue>),
     Ass {
         source: Arc<ass::Source>,
@@ -152,7 +148,7 @@ enum Decoder {
 }
 
 impl Decoder {
-    fn new(track: &SubtitleTrack, fonts: &Arc<[ass::Font]>) -> Result<Option<Self>> {
+    pub(super) fn new(track: &SubtitleTrack, fonts: &Arc<[ass::Font]>) -> Result<Option<Self>> {
         let Some(format) = track.format else {
             return Ok(None);
         };
@@ -186,7 +182,7 @@ impl Decoder {
         }))
     }
 
-    fn packet(&mut self, start: f64, end: Option<f64>, data: Vec<u8>) -> Result<()> {
+    pub(super) fn packet(&mut self, start: f64, end: Option<f64>, data: Vec<u8>) -> Result<()> {
         match self {
             Self::Pgs(decoder, changes) => decoder.packet(&data, start, end, changes),
             Self::Dvb(decoder, changes) => decoder.packet(&data, start, changes),
@@ -220,7 +216,7 @@ impl Decoder {
         }
     }
 
-    fn take(&mut self) -> Option<Update> {
+    pub(super) fn take(&mut self) -> Option<Update> {
         match self {
             Self::Text(_, text)
             | Self::Ass {

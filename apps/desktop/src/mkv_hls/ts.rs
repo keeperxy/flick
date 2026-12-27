@@ -17,9 +17,10 @@ use super::nal::{self, Codec, ParameterSets};
 use super::packets::{
     AudioFormat, AudioStream, Demux, Description, Read, Stamp, Unit, VideoCodec, VideoStream,
 };
+use super::subtitles::Decoder;
 use super::{SubtitleScan, SubtitleTrack};
 use crate::ffmpeg_rt::Parameters;
-use crate::native_subtitles::{Update, bitmap, dvb, pgs};
+use crate::native_subtitles::Update;
 use crate::playback::Track;
 use crate::subtitles::Format;
 use anyhow::{Context, Result, bail, ensure};
@@ -30,8 +31,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(test)]
+use crate::transport::SYNC;
+use crate::transport::Section;
 pub use crate::transport::{Geometry, geometry};
-use crate::transport::{SYNC, Section};
 pub(super) const CLOCK: i64 = 90_000;
 pub(super) const NS: i64 = 1_000_000_000;
 /// A jump in decode time beyond these starts a new epoch.
@@ -933,19 +936,10 @@ impl Scan {
         let timing = Arc::new(timing);
         let output = |epoch: usize, unwrapped: i64| timing.output(epoch, unwrapped);
         let duration = ticks_ns(end);
-        let mut cuts: Vec<Cut> = Vec::new();
-        for key in &self.keys {
-            let time = output(key.epoch, key.pts);
-            let last = cuts.last().map(|cut| cut.time);
-            if last.is_none_or(|last| time >= last + SEGMENT && duration - time >= NS) {
-                cuts.push(Cut {
-                    time,
-                    video: key.offset,
-                    start: key.offset,
-                    audio_end: Vec::new(),
-                });
-            }
-        }
+        let keys = self
+            .keys
+            .iter()
+            .map(|key| (key.offset, output(key.epoch, key.pts)));
         let audio_pes: Vec<Vec<(u64, i64)>> = self
             .audio
             .iter()
@@ -956,38 +950,13 @@ impl Scan {
                     .collect()
             })
             .collect();
-        cuts[0].start = self.first_offset.unwrap_or(geometry.start);
-        for index in 0..cuts.len() {
-            let next = cuts.get(index + 1).map(|cut| cut.time);
-            let time = cuts[index].time;
-            let mut start = cuts[index].start;
-            let mut ends = Vec::with_capacity(audio_pes.len());
-            for (scan, pes) in self.audio.iter().zip(&audio_pes) {
-                if index > 0
-                    && scan.end <= cuts[index - 1].video
-                    && pes
-                        .last()
-                        .is_none_or(|&(_, pts)| pts < cuts[index - 1].time)
-                {
-                    ends.push(0);
-                    continue;
-                }
-                // The last PES starting at or before the cut holds its
-                // first frame.
-                if index > 0
-                    && let Some(&(offset, _)) = pes.iter().rev().find(|(_, t)| *t <= time)
-                {
-                    start = start.min(offset);
-                }
-                ends.push(next.map_or(scan.end, |next| {
-                    pes.iter()
-                        .find(|(_, t)| *t >= next)
-                        .map_or(scan.end, |(offset, _)| *offset)
-                }));
-            }
-            cuts[index].start = start;
-            cuts[index].audio_end = ends;
-        }
+        let cuts = segment_cuts(
+            keys,
+            duration,
+            self.first_offset.unwrap_or(geometry.start),
+            &audio_pes,
+            self.audio.iter().map(|scan| scan.end),
+        )?;
         let mut audio = Vec::new();
         for (scan, pes) in self.audio.iter().zip(&audio_pes) {
             let es = streams
@@ -1090,16 +1059,7 @@ impl Scan {
             VideoCodec::Mpeg2 => self
                 .sequence
                 .as_ref()
-                .filter(|sequence| mpeg2::interlaced(sequence, &self.pictures))
-                .map(|_| {
-                    self.pictures.first().is_none_or(|picture| {
-                        if picture.is_field() {
-                            picture.structure == 1
-                        } else {
-                            picture.top_field_first
-                        }
-                    })
-                }),
+                .and_then(|sequence| mpeg2::field_order(sequence, &self.pictures)),
             VideoCodec::H264 => {
                 let mbaff = self
                     .sets
@@ -1230,16 +1190,71 @@ pub(super) fn audio_decoder(
     })
 }
 
-struct Cut {
-    time: i64,
+pub(super) fn segment_cuts(
+    keys: impl IntoIterator<Item = (u64, i64)>,
+    duration: i64,
+    first_offset: u64,
+    audio_pes: &[Vec<(u64, i64)>],
+    audio_ends: impl Iterator<Item = u64> + Clone,
+) -> Result<Vec<Cut>> {
+    let mut cuts: Vec<Cut> = Vec::new();
+    for (offset, time) in keys {
+        let last = cuts.last().map(|cut| cut.time);
+        if last.is_none_or(|last| time >= last + SEGMENT && duration - time >= NS) {
+            cuts.push(Cut {
+                time,
+                video: offset,
+                start: offset,
+                audio_end: Vec::new(),
+            });
+        }
+    }
+    ensure!(!cuts.is_empty(), "No video keyframes");
+    cuts[0].start = first_offset;
+    for index in 0..cuts.len() {
+        let next = cuts.get(index + 1).map(|cut| cut.time);
+        let time = cuts[index].time;
+        let mut start = cuts[index].start;
+        let mut ends = Vec::with_capacity(audio_pes.len());
+        for (end, pes) in audio_ends.clone().zip(audio_pes) {
+            if index > 0
+                && end <= cuts[index - 1].video
+                && pes
+                    .last()
+                    .is_none_or(|&(_, pts)| pts < cuts[index - 1].time)
+            {
+                ends.push(0);
+                continue;
+            }
+            // The last PES starting at or before the cut holds its
+            // first frame.
+            if index > 0
+                && let Some(&(offset, _)) = pes.iter().rev().find(|(_, t)| *t <= time)
+            {
+                start = start.min(offset);
+            }
+            ends.push(next.map_or(end, |next| {
+                pes.iter()
+                    .find(|(_, t)| *t >= next)
+                    .map_or(end, |(offset, _)| *offset)
+            }));
+        }
+        cuts[index].start = start;
+        cuts[index].audio_end = ends;
+    }
+    Ok(cuts)
+}
+
+pub(super) struct Cut {
+    pub(super) time: i64,
     /// The keyframe's PES.
-    video: u64,
+    pub(super) video: u64,
     /// Where reading starts: the keyframe, or audio for the same time
     /// muxed before it.
-    start: u64,
+    pub(super) start: u64,
     /// Per audio stream, the first PES at or after the next cut: its
     /// frames for this segment are all before it.
-    audio_end: Vec<u64>,
+    pub(super) audio_end: Vec<u64>,
 }
 
 pub struct Ts {
@@ -1413,19 +1428,7 @@ impl Demux for Ts {
             read.audio.push(unit);
         }
         let Some(codec) = self.codec.nal() else {
-            let stop =
-                boundary.map(|index| read.video[..index].iter().map(|unit| unit.data.len()).sum());
-            let packets = std::mem::take(&mut read.video)
-                .into_iter()
-                .map(|unit| {
-                    let pts = match unit.stamp {
-                        Stamp::Frame(ns) => Some(ns),
-                        _ => None,
-                    };
-                    (unit.data, pts)
-                })
-                .collect();
-            read.video = mpeg2::units(packets, stop, self.frame_ns, self.progressive);
+            read.video = mpeg2::units(read.video, boundary, self.frame_ns, self.progressive);
             return Ok(read);
         };
         // The cut's PES is its keyframe; others are found by the core.
@@ -1477,11 +1480,6 @@ pub struct Subtitles {
     timing: Arc<Timing>,
 }
 
-enum Decoder {
-    Dvb(Box<dvb::Decoder>, Vec<bitmap::Change>),
-    Pgs(Box<pgs::Decoder>, Vec<bitmap::Change>),
-}
-
 impl Subtitles {
     pub fn read(
         self,
@@ -1490,21 +1488,15 @@ impl Subtitles {
         cancelled: &AtomicBool,
         publish: impl Fn(i64, Result<Update>),
     ) -> Result<()> {
+        let fonts = Arc::default();
         let mut decoders: HashMap<u16, (i64, Decoder, Option<Collect>)> = HashMap::new();
         for track in tracks {
             let pid = u16::try_from(track.number())?;
-            let decoder = match track.format {
-                Some(Format::Dvb) => {
-                    let private = track.private();
-                    let page = |at: usize| {
-                        private
-                            .get(at..at + 2)
-                            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]))
-                    };
-                    Decoder::Dvb(Box::new(dvb::Decoder::new(page(0), page(2))), Vec::new())
-                }
-                Some(Format::Pgs) => Decoder::Pgs(Box::default(), Vec::new()),
-                _ => continue,
+            if !matches!(track.format, Some(Format::Dvb | Format::Pgs)) {
+                continue;
+            }
+            let Some(decoder) = Decoder::new(track, &fonts)? else {
+                continue;
             };
             decoders.insert(pid, (track.id, decoder, None));
         }
@@ -1518,12 +1510,7 @@ impl Subtitles {
                 return Ok(());
             };
             let start = timing.ns(pid, collect.offset, raw) as f64 / NS as f64;
-            match &mut entry.1 {
-                Decoder::Dvb(decoder, changes) => decoder.packet(&collect.data, start, changes),
-                Decoder::Pgs(decoder, changes) => {
-                    decoder.packet(&collect.data, start, None, changes)
-                }
-            }
+            entry.1.packet(start, None, collect.data)
         };
         let mut publish_at = 5.;
         let mut last = 0.;
@@ -1588,17 +1575,6 @@ impl Subtitles {
             }
         }
         Ok(())
-    }
-}
-
-impl Decoder {
-    fn take(&mut self) -> Option<Update> {
-        match self {
-            Self::Dvb(_, changes) | Self::Pgs(_, changes) if !changes.is_empty() => {
-                Some(Update::Bitmap(std::mem::take(changes)))
-            }
-            _ => None,
-        }
     }
 }
 
@@ -1715,17 +1691,8 @@ pub(super) mod tests {
     }
 
     pub fn adts_frame(tag: u8) -> Vec<u8> {
-        let len = 7 + 8;
-        let mut frame = vec![
-            0xff,
-            0xf1,
-            (1 << 6) | (3 << 2),
-            2 << 6,
-            (len >> 3) as u8,
-            ((len as u8 & 7) << 5) | 0x1f,
-            0xfc,
-        ];
-        frame.extend_from_slice(&[tag; 8]);
+        let mut frame = crate::mkv_hls::frames::tests::adts_frame(8, false);
+        frame[7..].fill(tag);
         frame
     }
 
@@ -2023,7 +1990,7 @@ pub(super) mod tests {
         media(&mut stream, 900_000, 30, &mut [0; 2]);
         let mut later = Vec::new();
         media(&mut later, 990_000, 270, &mut [0; 2]);
-        for packet in later.chunks_exact(188) {
+        for packet in later.as_chunks::<188>().0 {
             if parse(packet).is_some_and(|p| p.pid == VIDEO) {
                 stream.extend_from_slice(packet);
             }

@@ -487,6 +487,34 @@ fn real_decoded_audio_matches_ffmpeg() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn play_all_renditions(
+    tester: &Path,
+    server: &Server,
+    args: &[&str],
+    path: &Path,
+) -> Result<Vec<usize>> {
+    let play = Command::new(tester).args(args).arg(server.url()).output()?;
+    ensure!(
+        play.status.success(),
+        "{}: {}",
+        path.display(),
+        String::from_utf8_lossy(&play.stderr)
+    );
+    let requests = server.audio_requests();
+    ensure!(
+        requests.iter().all(|&count| count > 0),
+        "{}: renditions asked for {requests:?}",
+        path.display()
+    );
+    eprintln!(
+        "{}: {} {requests:?}",
+        path.display(),
+        String::from_utf8_lossy(&play.stdout).trim()
+    );
+    Ok(requests)
+}
+
 /// AVPlayer plays, seeks and resumes each decoded fixture, and switches
 /// between the audio renditions of those with several tracks, asking the
 /// server for each one's fragments.
@@ -500,24 +528,7 @@ fn real_avplayer_plays_and_switches_decoded_audio() -> Result<()> {
     source_video(&video)?;
     for path in decoded_fixtures(folder.path(), &video)? {
         let server = Server::start(Local::open(&path)?)?;
-        let play = Command::new(&tester).arg(server.url()).output()?;
-        ensure!(
-            play.status.success(),
-            "{}: {}",
-            path.display(),
-            String::from_utf8_lossy(&play.stderr)
-        );
-        let requests = server.audio_requests();
-        ensure!(
-            requests.iter().all(|&count| count > 0),
-            "{}: renditions asked for {requests:?}",
-            path.display()
-        );
-        eprintln!(
-            "{}: {} {requests:?}",
-            path.display(),
-            String::from_utf8_lossy(&play.stdout).trim()
-        );
+        play_all_renditions(&tester, &server, &[], &path)?;
     }
     Ok(())
 }
@@ -609,28 +620,8 @@ fn real_avplayer_plays_sound_alone_when_flick_decodes_the_video() -> Result<()> 
             );
         }
         let server = Server::start(local)?;
-        let play = Command::new(&tester)
-            .arg("--audio-only")
-            .arg(server.url())
-            .output()?;
-        ensure!(
-            play.status.success(),
-            "{}: {}",
-            path.display(),
-            String::from_utf8_lossy(&play.stderr)
-        );
-        let requests = server.audio_requests();
-        ensure!(
-            requests.iter().all(|&count| count > 0),
-            "{}: renditions asked for {requests:?}",
-            path.display()
-        );
+        let requests = play_all_renditions(&tester, &server, &["--audio-only"], &path)?;
         switched += usize::from(requests.len() > 1);
-        eprintln!(
-            "{}: {} {requests:?}",
-            path.display(),
-            String::from_utf8_lossy(&play.stdout).trim()
-        );
     }
     ensure!(switched > 0, "No fixture had several audio tracks");
     Ok(())

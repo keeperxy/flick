@@ -1127,7 +1127,7 @@ fn finite_or(value: f64, fallback: f64) -> f64 {
 /// many seconds is taken as now plus this, as the server does for clients.
 pub const RESUME_CLOCK_SKEW: u64 = 60;
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())

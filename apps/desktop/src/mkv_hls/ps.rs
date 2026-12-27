@@ -143,11 +143,9 @@ fn packets(
             0
         };
         if size == 0 || size > data.len() {
-            if size > data.len() && eof {
-                return Ok(());
-            }
+            // Refills hold the largest PES packet unless we reached EOF.
             if size > data.len() {
-                continue;
+                return Ok(());
             }
             // Lost: find the next pack.
             let next = (1..data.len().saturating_sub(4))
@@ -387,19 +385,6 @@ impl Scan {
                 key.1 = key.1.min(time);
             }
         }
-        let mut cuts: Vec<Cut> = Vec::new();
-        for &(offset, time) in &keys {
-            let last = cuts.last().map(|cut| cut.time);
-            if last.is_none_or(|last| time >= last + ts::SEGMENT && duration - time >= NS) {
-                cuts.push(Cut {
-                    time,
-                    video: offset,
-                    start: offset,
-                    audio_end: Vec::new(),
-                });
-            }
-        }
-        ensure!(!cuts.is_empty(), "No video keyframes");
         let audio_pes: Vec<Vec<(u64, i64)>> = self
             .audio
             .iter()
@@ -411,36 +396,13 @@ impl Scan {
             })
             .collect();
         // The first segment takes the sound from the start of the file.
-        cuts[0].start = 0;
-        for index in 0..cuts.len() {
-            let next = cuts.get(index + 1).map(|cut| cut.time);
-            let time = cuts[index].time;
-            let mut start = cuts[index].start;
-            let mut ends = Vec::with_capacity(audio_pes.len());
-            for (scan, pes) in self.audio.iter().zip(&audio_pes) {
-                if index > 0
-                    && scan.end <= cuts[index - 1].video
-                    && pes
-                        .last()
-                        .is_none_or(|&(_, pts)| pts < cuts[index - 1].time)
-                {
-                    ends.push(0);
-                    continue;
-                }
-                if index > 0
-                    && let Some(&(offset, _)) = pes.iter().rev().find(|(_, t)| *t <= time)
-                {
-                    start = start.min(offset);
-                }
-                ends.push(next.map_or(scan.end, |next| {
-                    pes.iter()
-                        .find(|(_, t)| *t >= next)
-                        .map_or(scan.end, |(offset, _)| *offset)
-                }));
-            }
-            cuts[index].start = start;
-            cuts[index].audio_end = ends;
-        }
+        let cuts = ts::segment_cuts(
+            keys,
+            duration,
+            0,
+            &audio_pes,
+            self.audio.iter().map(|scan| scan.end),
+        )?;
         let mut audio = Vec::new();
         for (scan, pes) in self.audio.iter().zip(&audio_pes) {
             let Kind::Audio(framing, name) = scan.kind else {
@@ -497,15 +459,7 @@ impl Scan {
                 SubtitleTrack::new(index as i64 + 1, u64::from(*stream), None, &[])
             })
             .collect();
-        let fields = mpeg2::interlaced(&sequence, &self.pictures).then(|| {
-            self.pictures.first().is_none_or(|picture| {
-                if picture.is_field() {
-                    picture.structure == 1
-                } else {
-                    picture.top_field_first
-                }
-            })
-        });
+        let fields = mpeg2::field_order(&sequence, &self.pictures);
         let times = cuts.iter().map(|cut| cut.time).collect();
         Ok((
             Ps {
@@ -539,17 +493,6 @@ impl Scan {
     }
 }
 
-struct Cut {
-    time: i64,
-    /// The packet the keyframe's headers start in.
-    video: u64,
-    /// Where reading starts: the keyframe, or audio for the same time
-    /// muxed before it.
-    start: u64,
-    /// Per audio stream, the first packet at or after the next cut.
-    audio_end: Vec<u64>,
-}
-
 pub struct Ps {
     file: File,
     video: u16,
@@ -557,7 +500,7 @@ pub struct Ps {
     timing: Arc<Timing>,
     frame_ns: i64,
     progressive: bool,
-    cuts: Vec<Cut>,
+    cuts: Vec<ts::Cut>,
     times: Vec<i64>,
 }
 
@@ -649,19 +592,7 @@ impl Demux for Ps {
             Ok(!(video_done && audio_done))
         })?;
         if with_video {
-            let stop =
-                boundary.map(|index| video[..index].iter().map(|u: &Unit| u.data.len()).sum());
-            let packets = video
-                .into_iter()
-                .map(|unit| {
-                    let pts = match unit.stamp {
-                        Stamp::Frame(ns) => Some(ns),
-                        _ => None,
-                    };
-                    (unit.data, pts)
-                })
-                .collect();
-            read.video = mpeg2::units(packets, stop, self.frame_ns, self.progressive);
+            read.video = mpeg2::units(video, boundary, self.frame_ns, self.progressive);
         }
         Ok(read)
     }
