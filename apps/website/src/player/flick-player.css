@@ -679,7 +679,6 @@ body.fp-page > .fp {
   background: var(--fp-line);
 }
 
-/* Subtitles sit above the bar while it shows. */
 .fp-video::cue {
   font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   background: rgba(0, 0, 0, 0.55);

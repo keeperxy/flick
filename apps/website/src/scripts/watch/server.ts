@@ -7,8 +7,6 @@ export const DEFAULT_PORT = 47117;
 export interface Hello {
   protocol: number;
   server_name: string;
-  pairing_open: boolean;
-  web?: string | null;
 }
 
 export interface Progress {
@@ -16,7 +14,6 @@ export interface Progress {
   duration: number;
   finished: boolean;
   updated: number;
-  revision?: number;
 }
 
 export interface AudioTrack {
@@ -50,7 +47,6 @@ export interface Video {
   id: string;
   title: string;
   file_name: string;
-  size: number;
   duration: number;
   width: number;
   height: number;
@@ -215,7 +211,7 @@ export class Server {
   }
 
   /** Saves where playback is; `keepalive` lets it finish as the page closes. */
-  async saveProgress(id: string, progress: Omit<Progress, "updated" | "revision">, keepalive = false): Promise<void> {
+  async saveProgress(id: string, progress: Omit<Progress, "updated">, keepalive = false): Promise<void> {
     await request(`${this.origin}/v1/progress/${id}`, {
       method: "PUT",
       headers: { ...this.headers(), "content-type": "application/json" },

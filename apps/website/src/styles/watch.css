@@ -38,7 +38,6 @@
     --accent: #0a84ff;
     --danger: #ff6961;
     --thumb: #303030;
-    --badge: rgba(0, 0, 0, 0.62);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
   }
 }

@@ -165,7 +165,6 @@ export class FlickPlayer {
     root.tabIndex = -1;
 
     this.video = element("video", "fp-video", { playsinline: "", "webkit-playsinline": "", preload: "auto" });
-    this.video.disableRemotePlayback = false;
 
     const shadeTop = element("div", "fp-shade fp-shade-top");
     const shadeBottom = element("div", "fp-shade fp-shade-bottom");

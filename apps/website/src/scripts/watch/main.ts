@@ -64,7 +64,6 @@ function render(): void {
         go({ view: "home" }, true);
         return;
       }
-      if (!root.firstChild) drawLibrary({ view: "home" });
       closePlayer = openPlayer({
         server,
         library,

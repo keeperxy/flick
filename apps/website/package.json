@@ -8,10 +8,10 @@
     "dev": "ASTRO_TELEMETRY_DISABLED=1 astro dev",
     "build": "ASTRO_TELEMETRY_DISABLED=1 astro build",
     "preview": "ASTRO_TELEMETRY_DISABLED=1 astro preview",
-    "sync-brand": "node scripts/sync-brand.mjs",
-    "check-brand": "node scripts/sync-brand.mjs --check",
-    "sync-player": "node scripts/sync-player.mjs",
-    "check-player": "node scripts/sync-player.mjs --check"
+    "sync-brand": "node scripts/sync-assets.mjs brand",
+    "check-brand": "node scripts/sync-assets.mjs brand --check",
+    "sync-player": "node scripts/sync-assets.mjs player",
+    "check-player": "node scripts/sync-assets.mjs player --check"
   },
   "engines": {
     "node": "24.x"
