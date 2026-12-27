@@ -1451,7 +1451,10 @@ exit 1"#,
             // opening it, so EOF after cancellation proves it exited too.
             let fifo = root.path().join("child");
             assert!(Command::new("mkfifo").arg(&fifo).status().await?.success());
-            let mut child = tokio::net::unix::pipe::OpenOptions::new().open_receiver(&fifo)?;
+            let receiver = tokio::net::unix::pipe::OpenOptions::new().open_receiver(&fifo)?;
+            // macOS may not wake an async FIFO reader when the last writer
+            // closes. Tokio's file adapter runs the blocking read on its pool.
+            let mut child = tokio::fs::File::from_std(receiver.into_blocking_fd()?.into());
             let program = stand_in(
                 root.path(),
                 r#"printf 'partial' > "$temp/clip.mp4.part"
