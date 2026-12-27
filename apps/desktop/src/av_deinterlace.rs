@@ -19,11 +19,12 @@
 //! compute kernel into another, which the layer shows. A thread waits for
 //! each frame's display time, so nothing runs on the main thread.
 
+use crate::av_engine::mac::ns_string;
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
-use std::ffi::{CString, c_void};
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -243,12 +244,6 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(object: *const c_void);
-}
-
-fn ns_string(text: &str) -> *mut AnyObject {
-    let text = CString::new(text).unwrap_or_default();
-    // SAFETY: a NUL-terminated UTF-8 string; the result is autoreleased.
-    unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
 }
 
 fn number(value: f64) -> *mut AnyObject {

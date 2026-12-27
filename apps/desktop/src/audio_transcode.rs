@@ -651,9 +651,6 @@ fn interleave(frame: &Frame<'_>, pcm: &Pcm, skip: usize, out: &mut Vec<u8>) -> R
         for channel in 0..channels {
             let bytes = read(sample, channel);
             match (frame.format, pcm.float, pcm.bits) {
-                (SampleFormat::S16, false, 16)
-                | (SampleFormat::S32, false, 32)
-                | (SampleFormat::F32, true, 32) => out.extend_from_slice(bytes),
                 (SampleFormat::U8, false, 16) => {
                     out.extend_from_slice(&((i16::from(bytes[0]) - 128) << 8).to_le_bytes());
                 }

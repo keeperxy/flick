@@ -59,6 +59,13 @@ impl Drop for LibraryFilesUiState {
 }
 
 impl Flick {
+    fn deleting(&self) -> bool {
+        self.library_files_state
+            .dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.phase, DeletePhase::Working))
+    }
+
     pub(super) fn init_library_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library_files_state.worker.is_some() {
             return;
@@ -393,12 +400,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .library_files_state
-            .dialog
-            .as_ref()
-            .is_some_and(|d| matches!(d.phase, DeletePhase::Working))
-        {
+        if self.deleting() {
             return;
         }
         self.close_menus();
@@ -440,12 +442,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .library_files_state
-            .dialog
-            .as_ref()
-            .is_some_and(|d| matches!(d.phase, DeletePhase::Working))
-        {
+        if self.deleting() {
             return;
         }
         self.card_menu = None;
@@ -507,12 +504,7 @@ impl Flick {
     }
 
     fn confirm_folder_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .library_files_state
-            .dialog
-            .as_ref()
-            .is_some_and(|d| matches!(d.phase, DeletePhase::Working))
-        {
+        if self.deleting() {
             return;
         }
         let Some(removal) = self.library_files_state.folder_removal.take() else {
@@ -842,12 +834,7 @@ impl Flick {
             .filter(|download| owners.contains(&download.infohash))
         {
             for file in &download.files {
-                if matches!(
-                    download.state,
-                    flick_torrent::TransferState::Checking | flick_torrent::TransferState::Error
-                ) || !file.selected
-                    || file.verified_bytes != file.length
-                {
+                if !file.selected || file.verified_bytes != file.length {
                     self.store.data.quarantine_torrent_file(
                         &file.path,
                         &download.infohash,

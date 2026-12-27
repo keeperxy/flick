@@ -1683,7 +1683,7 @@ impl Flick {
                         )
                         .into(),
                     ),
-                    self.keyed_switch(
+                    self.switch(
                         ("remote-auto-quality", index),
                         tr("Automatic quality"),
                         auto,
@@ -2186,18 +2186,6 @@ impl Flick {
             Err(error) => self.remote.fields.pairing_error = Some(error),
         }
         cx.notify();
-    }
-
-    /// A switch keyed by any id, one per server.
-    fn keyed_switch(
-        &self,
-        id: impl Into<ElementId>,
-        label: &str,
-        on: bool,
-        cx: &Context<Self>,
-        on_toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        self.switch(id, label, on, cx, on_toggle)
     }
 
     /// Edits a server's name in place; every change is saved.

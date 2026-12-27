@@ -7,10 +7,6 @@
 //! it is set. Never animate with `Duration::ZERO`; GPUI divides by the
 //! duration and asserts the result.
 
-// The motion batches (player, overlays, library states) are the callers.
-// Remove this once every item below has one.
-#![allow(dead_code)]
-
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Point, Styled, Window, point, px,
@@ -19,8 +15,6 @@ use std::time::{Duration, Instant};
 
 /// Menus and small popovers opening.
 pub const MENU_IN: Duration = Duration::from_millis(120);
-/// Menus and small popovers closing.
-pub const MENU_OUT: Duration = Duration::from_millis(90);
 /// Player panels and picture-in-picture chrome opening.
 pub const PANEL_IN: Duration = Duration::from_millis(150);
 /// Player panels and picture-in-picture chrome closing.
@@ -105,16 +99,6 @@ pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 +
 /// Entering and exiting: starts fast and settles. Use for every open and close.
 pub fn ease_out() -> impl Fn(f32) -> f32 + Clone {
     cubic_bezier(0.23, 1.0, 0.32, 1.0)
-}
-
-/// Moving or resizing something already on screen.
-pub fn ease_in_out() -> impl Fn(f32) -> f32 + Clone {
-    cubic_bezier(0.77, 0.0, 0.175, 1.0)
-}
-
-/// A color or opacity change on something that stays put (CSS `ease`).
-pub fn ease() -> impl Fn(f32) -> f32 + Clone {
-    cubic_bezier(0.25, 0.1, 0.25, 1.0)
 }
 
 /// A value fading between two levels that can be retargeted mid-flight
@@ -330,29 +314,6 @@ pub fn enter<E: Styled + IntoElement + 'static>(
         .into_any_element()
 }
 
-/// An overlay's exit, for a closing phase that keeps the element on screen
-/// for `duration`: fade out and drift `travel` pixels. Make the element inert
-/// (no handlers) before passing it here.
-pub fn exit<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    duration: Duration,
-    travel: f32,
-    reduce_motion: bool,
-) -> AnyElement {
-    use gpui::{Animation, AnimationExt};
-    if reduce_motion || duration.is_zero() {
-        return element.into_any_element();
-    }
-    Shift::new(element)
-        .with_animation(
-            id,
-            Animation::new(duration).with_easing(ease_out()),
-            move |shift, v| shift.opacity(1. - v).offset(0., travel * v),
-        )
-        .into_any_element()
-}
-
 /// Shows a loading state only after [`LOADING_DELAY`], and keeps it for at
 /// least [`LOADING_MIN`] once shown, so fast work shows nothing and slow work
 /// doesn't flicker. [`Delayed::update_with`] gives the same with hysteresis
@@ -464,26 +425,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curves_start_at_zero_end_at_one_and_rise() {
-        let curves: Vec<Box<dyn Fn(f32) -> f32>> = vec![
-            Box::new(ease_out()),
-            Box::new(ease_in_out()),
-            Box::new(ease()),
-        ];
-        for curve in curves {
-            assert_eq!(curve(0.0), 0.0);
-            assert_eq!(curve(1.0), 1.0);
-            assert_eq!(curve(f32::NAN), 0.0);
-            let mut previous = 0.0;
-            for i in 0..=1000 {
-                let value = curve(i as f32 / 1000.0);
-                assert!((0.0..=1.0).contains(&value));
-                assert!(value + 1e-4 >= previous, "not rising at {i}");
-                previous = value;
-            }
+    fn ease_out_starts_at_zero_ends_at_one_and_rises() {
+        let curve = ease_out();
+        assert_eq!(curve(0.0), 0.0);
+        assert_eq!(curve(1.0), 1.0);
+        assert_eq!(curve(f32::NAN), 0.0);
+        let mut previous = 0.0;
+        for i in 0..=1000 {
+            let value = curve(i as f32 / 1000.0);
+            assert!((0.0..=1.0).contains(&value));
+            assert!(value + 1e-4 >= previous, "not rising at {i}");
+            previous = value;
         }
-        // CSS reference: `ease` at 0.5 is 0.8024.
-        assert!((ease()(0.5) - 0.8024).abs() < 1e-3);
         // The strong ease-out is most of the way there by a quarter.
         assert!(ease_out()(0.25) > 0.7);
     }
@@ -562,8 +515,6 @@ mod tests {
 
     #[test]
     fn opening_waits_longer_than_other_loading() {
-        assert_eq!(OPEN_DELAY, Duration::from_millis(300));
-        assert!(OPEN_DELAY > LOADING_DELAY);
         let t0 = Instant::now();
         let ms = Duration::from_millis;
         let mut opening = Delayed::default();

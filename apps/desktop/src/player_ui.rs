@@ -185,16 +185,6 @@ impl OpenState {
         }
     }
 
-    /// The loaded file has no video track, so there's no picture to wait
-    /// for: a wait, or a failure that got there first, becomes the
-    /// audio-only state. The failure is handed back for the banner.
-    pub(super) fn audio_only(&mut self) -> Option<String> {
-        match self {
-            Self::Shown => None,
-            Self::Idle | Self::Opening(_) | Self::Failed(_) => self.shown(),
-        }
-    }
-
     /// An error from libmpv about the loaded file. Only a `fatal` one fails
     /// the open (see [`Self::fail`]). Playback survives any other, such as a
     /// refused command or a lost event, so it is handed straight back for
@@ -3045,6 +3035,15 @@ impl Flick {
             Menu::Teletext => tr("Teletext"),
             Menu::Cast => return Some(self.cast_panel(cx)),
         };
+        let heading = |text: &'static str| {
+            div()
+                .px_2()
+                .pt_2()
+                .pb_1()
+                .text_size(t.font(11.))
+                .text_color(t.muted)
+                .child(text)
+        };
         let option = |id: SharedString, label: String, selected: bool| {
             let id = ElementId::from(id);
             let node = A11y::new(id.clone(), A11yRole::MenuItem, &label)
@@ -3090,15 +3089,7 @@ impl Flick {
                 // Remote videos only, first so it is never below the fold:
                 // switching reloads at the current position.
                 if let Some(current) = self.remote_quality() {
-                    panel = panel.child(
-                        div()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .text_size(t.font(11.))
-                            .text_color(t.muted)
-                            .child(tr("Quality")),
-                    );
+                    panel = panel.child(heading(tr("Quality")));
                     for quality in self.quality_choices() {
                         panel = panel.child(
                             option(
@@ -3116,15 +3107,7 @@ impl Flick {
                 // are asked of the server, which reloads like a tier switch.
                 let (server_audio, current_audio) = self.remote_audio_choices();
                 for (kind, title) in [("audio", tr("Audio")), ("sub", tr("Subtitles"))] {
-                    panel = panel.child(
-                        div()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .text_size(t.font(11.))
-                            .text_color(t.muted)
-                            .child(title),
-                    );
+                    panel = panel.child(heading(title));
                     if kind == "audio" {
                         for audio in &server_audio {
                             let track = audio.track;
@@ -3168,15 +3151,7 @@ impl Flick {
                         panel = panel.child(self.delay_row(false, cx));
                         let (devices, current) = self.player_audio_devices();
                         if devices.len() > 1 {
-                            panel = panel.child(
-                                div()
-                                    .px_2()
-                                    .pt_2()
-                                    .pb_1()
-                                    .text_size(t.font(11.))
-                                    .text_color(t.muted)
-                                    .child(tr("Output")),
-                            );
+                            panel = panel.child(heading(tr("Output")));
                             for (index, device) in devices.into_iter().enumerate() {
                                 let name = device.name.clone();
                                 panel = panel.child(
@@ -3258,17 +3233,7 @@ impl Flick {
                                 },
                             ));
                         }
-                        panel = panel
-                            .child(
-                                div()
-                                    .px_2()
-                                    .pt_2()
-                                    .pb_1()
-                                    .text_size(t.font(11.))
-                                    .text_color(t.muted)
-                                    .child(tr("Subtitle frame rate")),
-                            )
-                            .child(rates);
+                        panel = panel.child(heading(tr("Subtitle frame rate"))).child(rates);
                         // A second track shown with the first, as IINA does.
                         // libmpv draws it, so not a DVD's subpictures or a
                         // Blu-ray's text subtitles, which Flick draws itself
@@ -3284,15 +3249,7 @@ impl Flick {
                             .cloned()
                             .collect();
                         if !subs.is_empty() {
-                            panel = panel.child(
-                                div()
-                                    .px_2()
-                                    .pt_2()
-                                    .pb_1()
-                                    .text_size(t.font(11.))
-                                    .text_color(t.muted)
-                                    .child(tr("Second subtitles")),
-                            );
+                            panel = panel.child(heading(tr("Second subtitles")));
                             for track in subs {
                                 let id = track.id.to_string();
                                 panel = panel.child(
@@ -3394,15 +3351,6 @@ impl Flick {
                 panel = panel.child(self.subtitle_search_view(cx));
             }
             Menu::Queue => {
-                let heading = |text: &'static str| {
-                    div()
-                        .px_2()
-                        .pt_2()
-                        .pb_1()
-                        .text_size(t.font(11.))
-                        .text_color(t.muted)
-                        .child(text)
-                };
                 let chapters = self.snapshot.chapters.clone();
                 let dvd = self.dvd_view();
                 let dvd_parts = dvd
@@ -3745,15 +3693,6 @@ impl Flick {
             Menu::Teletext => panel = self.teletext_panel(panel, cx),
             Menu::AudioEffects => {
                 let preferences = self.store.data.player.clone();
-                let heading = |text: &'static str| {
-                    div()
-                        .px_2()
-                        .pt_2()
-                        .pb_1()
-                        .text_size(t.font(11.))
-                        .text_color(t.muted)
-                        .child(text)
-                };
                 type Toggle = fn(&mut crate::player_prefs::PlayerPreferences) -> &mut bool;
                 let toggles: [(&'static str, &'static str, bool, Toggle); 5] = [
                     (
@@ -3903,15 +3842,6 @@ impl Flick {
             }
             Menu::Video => {
                 let adjust = self.video_adjust.clone();
-                let heading = |text: &'static str| {
-                    div()
-                        .px_2()
-                        .pt_2()
-                        .pb_1()
-                        .text_size(t.font(11.))
-                        .text_color(t.muted)
-                        .child(text)
-                };
                 let mut aspects = div().px_1().pb_1().flex().flex_wrap().gap_1();
                 for index in 0..ASPECTS.len() {
                     aspects = aspects.child(self.button(
@@ -4299,15 +4229,15 @@ mod tests {
     fn audio_only_resolves_a_wait_and_a_failed_open() {
         // A file with no video track never sends a picture.
         let mut open = waiting(1);
-        assert_eq!(open.audio_only(), None);
+        assert_eq!(open.shown(), None);
         assert_eq!(open, OpenState::Shown);
         // A failure that got there first: the file plays after all, and the
         // banner keeps the reason.
         let mut failed = OpenState::Failed("Playback failed: x".into());
-        assert_eq!(failed.audio_only(), Some("Playback failed: x".into()));
+        assert_eq!(failed.shown(), Some("Playback failed: x".into()));
         assert_eq!(failed, OpenState::Shown);
         // Already shown, nothing to hand over.
-        assert_eq!(failed.audio_only(), None);
+        assert_eq!(failed.shown(), None);
         assert_eq!(failed, OpenState::Shown);
     }
 

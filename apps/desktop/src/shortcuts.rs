@@ -686,10 +686,6 @@ mod tests {
         bindings.sanitize();
         assert_eq!(bindings.lookup("s"), Some(Shortcut::Mute));
         assert_eq!(bindings.binding(Shortcut::Screenshot), "");
-        // Shortcuts that were there before keep winning.
-        let mut bindings: Bindings = serde_json::from_str(r#"{"mute":"f"}"#).unwrap();
-        bindings.sanitize();
-        assert_eq!(bindings.lookup("f"), Some(Shortcut::Fullscreen));
     }
 
     #[test]

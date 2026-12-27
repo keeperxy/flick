@@ -202,7 +202,7 @@ fn axis(host: u32, fit: f64, offset: u32, length: u32, zoom: f32, pan: i32) -> A
 pub mod mac {
     use super::{Geometry, Rect, VideoSize, layout};
     use crate::gpu_present::{CGPoint, CGRect, CGSize};
-    use objc2::encode::{Encode, Encoding, RefEncode};
+    use objc2::encode::{Encode, Encoding};
     use objc2::rc::autoreleasepool;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -221,22 +221,6 @@ pub mod mac {
     // SAFETY: this matches CoreGraphics' CGAffineTransform.
     unsafe impl Encode for AffineTransform {
         const ENCODING: Encoding = Encoding::Struct("CGAffineTransform", &[f64::ENCODING; 6]);
-    }
-
-    #[repr(C)]
-    struct CGColor {
-        _private: [u8; 0],
-    }
-
-    // SAFETY: CGColorRef is a pointer to the opaque CGColor struct.
-    unsafe impl RefEncode for CGColor {
-        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
-    }
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *mut CGColor;
-        fn CGColorRelease(color: *mut CGColor);
     }
 
     pub struct PlayerLayer {
@@ -263,9 +247,7 @@ pub mod mac {
                     let clip: *mut AnyObject = msg_send![class!(CALayer), layer];
                     let video: *mut AnyObject =
                         msg_send![class!(AVPlayerLayer), playerLayerWithPlayer: player];
-                    let black = CGColorCreateSRGB(0., 0., 0., 1.);
-                    let _: () = msg_send![stage, setBackgroundColor: black.cast_const()];
-                    CGColorRelease(black);
+                    crate::gpu_present::set_black(stage);
                     let _: () = msg_send![clip, addSublayer: video];
                     let _: () = msg_send![stage, addSublayer: clip];
                     Self {

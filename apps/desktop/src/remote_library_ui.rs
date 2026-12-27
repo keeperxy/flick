@@ -4081,7 +4081,6 @@ mod tests {
     #[test]
     fn remote_rows_use_the_local_row_figures() {
         use super::super::library_ui::{RowFigures, RowState};
-        use flick_remote::protocol::{TransferPhase, TransferRow};
         let row = TransferRow {
             id: "a".into(),
             name: "Show".into(),
@@ -4129,7 +4128,6 @@ mod tests {
                 host: host.into(),
                 ip: ip.parse().unwrap(),
                 online: true,
-                os: "macOS".into(),
             },
             hello: flick_remote::protocol::Hello {
                 protocol: 1,

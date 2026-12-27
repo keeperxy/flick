@@ -111,11 +111,6 @@ impl Thumbnails {
         Self { shared, worker }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // Compatibility for backend callers.
-    pub fn request(&self, video: PathBuf) {
-        let _ = self.try_request(video);
-    }
-
     /// True means admitted/already pending. False means retry on a future tick.
     pub fn try_request(&self, video: PathBuf) -> bool {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -167,16 +162,7 @@ impl Thumbnails {
 
     /// Cancels one source, including a running decode and unpublished result.
     pub fn cancel(&self, video: &Path) {
-        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.queue.retain(|(path, _)| path != video);
-        state.results.retain(|poster| poster.video != video);
-        if let Some((path, cancel)) = &state.active
-            && path == video
-        {
-            cancel.store(true, Ordering::Release);
-            state.close = true;
-        }
-        self.shared.wake.notify_one();
+        self.cancel_many(&HashSet::from([video]));
     }
 
     /// `cancel` for many videos at once, in one pass over the queue.
@@ -210,10 +196,6 @@ impl Thumbnails {
         }
         state.close = true;
         self.shared.wake.notify_one();
-    }
-
-    pub fn idle_close(&self) {
-        self.cancel_pending();
     }
 
     /// Optional library reconciliation: the worker removes obsolete posters
@@ -567,7 +549,7 @@ fn preview(
         check_cancel(cancel)?;
         check_events(player)?;
         if let Some((width, height)) = upright_size(player) {
-            let (w, h) = preview_size(width, height);
+            let (w, h) = poster_size(width, height, PREVIEW_WIDTH);
             if let Some(frame) = player.render(w, h)? {
                 check_cancel(cancel)?;
                 return Ok(frame);
@@ -590,13 +572,6 @@ fn check_events(player: &Player) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn preview_size(width: u32, height: u32) -> (u32, u32) {
-    let height = (f64::from(PREVIEW_WIDTH) * f64::from(height) / f64::from(width.max(1)))
-        .round()
-        .clamp(1., f64::from(PREVIEW_WIDTH));
-    (PREVIEW_WIDTH, height as u32)
 }
 
 /// The cache file for a video, keyed by path, size, and modification time
@@ -690,7 +665,7 @@ fn capture(
         if let Some(loaded_at) = loaded_at
             && let Some((width, height)) = upright_size(player)
         {
-            let size = poster_size(width, height);
+            let size = poster_size(width, height, POSTER_WIDTH);
             // A render at a new size can precede the first decoded frame
             // and come back black. Later frames arrive through libmpv's
             // update callback; accept black only once decoding had time.
@@ -739,11 +714,11 @@ fn upright_size(player: &Player) -> Option<(u32, u32)> {
 
 /// A poster [`POSTER_WIDTH`] wide with the video's aspect ratio. Very tall
 /// videos are capped at a square.
-fn poster_size(width: u32, height: u32) -> (u32, u32) {
-    let height = (f64::from(POSTER_WIDTH) * f64::from(height) / f64::from(width.max(1)))
+fn poster_size(width: u32, height: u32, target: u32) -> (u32, u32) {
+    let height = (f64::from(target) * f64::from(height) / f64::from(width.max(1)))
         .round()
-        .clamp(1., f64::from(POSTER_WIDTH));
-    (POSTER_WIDTH, height as u32)
+        .clamp(1., f64::from(target));
+    (target, height as u32)
 }
 
 fn mean_brightness(bgra: &[u8]) -> f64 {
@@ -770,11 +745,7 @@ fn owned_cache_name(path: &Path) -> bool {
     hash.is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn clean_cache(
-    cache: &Path,
-    retain: Option<&HashSet<PathBuf>>,
-    protect: Option<&Path>,
-) -> Result<CacheInvalidations> {
+fn clean_cache(cache: &Path, retain: Option<&HashSet<PathBuf>>) -> Result<CacheInvalidations> {
     let metadata = match std::fs::symlink_metadata(cache) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -829,7 +800,7 @@ fn clean_cache(
         }
         let obsolete = path.extension().is_some_and(|extension| extension == "png")
             && keep.as_ref().is_some_and(|keep| !keep.contains(&path));
-        if Some(path.as_path()) != protect && obsolete {
+        if obsolete {
             if std::fs::remove_file(&path).is_ok() {
                 invalidations.removed(path.clone());
             }
@@ -848,9 +819,6 @@ fn clean_cache(
         if bytes <= CACHE_QUOTA_BYTES && count <= CACHE_QUOTA_FILES {
             break;
         }
-        if Some(path.as_path()) == protect {
-            continue;
-        }
         if std::fs::remove_file(&path).is_ok() {
             invalidations.removed(path);
             bytes = bytes.saturating_sub(length);
@@ -861,7 +829,7 @@ fn clean_cache(
 }
 
 fn maintain_cache(shared: &PosterShared, cache: &Path, retain: Option<&HashSet<PathBuf>>) {
-    match clean_cache(cache, retain, None) {
+    match clean_cache(cache, retain) {
         Ok(invalidations) => shared
             .state
             .lock()
@@ -941,7 +909,7 @@ mod tests {
         let cache = root.path().join("thumbnails");
         let poster = save_cover(&cache, &media, &cover)?;
         assert_eq!(poster, poster_path(&cache.join("covers"), &media)?);
-        clean_cache(&cache, Some(&HashSet::new()), None)?;
+        clean_cache(&cache, Some(&HashSet::new()))?;
         let loaded = image::open(poster)?;
         assert_eq!(loaded.width(), 32);
         assert_eq!(loaded.height(), 16);
@@ -950,10 +918,10 @@ mod tests {
 
     #[test]
     fn poster_sizes_follow_aspect_ratio() {
-        assert_eq!(poster_size(1920, 1080), (400, 225));
-        assert_eq!(poster_size(1024, 436), (400, 170));
-        assert_eq!(poster_size(1080, 1920), (400, 400));
-        assert_eq!(poster_size(0, 0), (400, 1));
+        assert_eq!(poster_size(1920, 1080, POSTER_WIDTH), (400, 225));
+        assert_eq!(poster_size(1024, 436, POSTER_WIDTH), (400, 170));
+        assert_eq!(poster_size(1080, 1920, POSTER_WIDTH), (400, 400));
+        assert_eq!(poster_size(0, 0, POSTER_WIDTH), (400, 1));
     }
 
     #[test]
@@ -1110,7 +1078,7 @@ mod tests {
         };
         let directory = cache.join("4444444444444444.png");
         std::fs::create_dir(&directory)?;
-        clean_cache(&cache, None, Some(&newer))?;
+        clean_cache(&cache, None)?;
         assert!(!old.exists());
         assert!(newer.exists());
         assert!(
@@ -1130,7 +1098,7 @@ mod tests {
         let temporary = cache.path().join("ffffffffffffffff.png.tmp");
         let file = std::fs::File::create(&temporary)?;
         file.set_times(std::fs::FileTimes::new().set_modified(UNIX_EPOCH))?;
-        let invalidations = clean_cache(cache.path(), None, None)?;
+        let invalidations = clean_cache(cache.path(), None)?;
         assert!(invalidations.paths.contains(&temporary));
         assert_eq!(invalidations.paths.len(), 2);
         assert!(!invalidations.rescan_required);
@@ -1179,15 +1147,15 @@ mod tests {
         let second = poster_path(&cache, &video)?;
         std::fs::write(&second, b"new")?;
         let sources = HashSet::from([video.clone()]);
-        clean_cache(&cache, Some(&sources), None)?;
+        clean_cache(&cache, Some(&sources))?;
         assert!(!first.exists() && second.exists());
         std::fs::remove_file(&video)?;
-        clean_cache(&cache, Some(&sources), None)?;
+        clean_cache(&cache, Some(&sources))?;
         assert!(
             second.exists(),
             "Unavailable source must not erase its cached poster"
         );
-        clean_cache(&cache, Some(&HashSet::new()), None)?;
+        clean_cache(&cache, Some(&HashSet::new()))?;
         assert!(!second.exists());
         Ok(())
     }
@@ -1281,8 +1249,8 @@ mod tests {
         let video = PathBuf::from(std::env::var("FLICK_TEST_VIDEO")?);
         let cache = tempfile::tempdir()?;
         let thumbnails = Thumbnails::start(Some(cache.path().to_owned()));
-        thumbnails.request(video.clone());
-        thumbnails.request(cache.path().join("missing.mp4"));
+        assert!(thumbnails.try_request(video.clone()));
+        assert!(thumbnails.try_request(cache.path().join("missing.mp4")));
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut results = Vec::new();
         while results.len() < 2 {

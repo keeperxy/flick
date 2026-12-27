@@ -1621,7 +1621,7 @@ impl Player {
         )
     }
 
-    fn property(&self, name: &str) -> Option<String> {
+    pub(crate) fn property(&self, name: &str) -> Option<String> {
         let name = CString::new(name).ok()?;
         // SAFETY: native return value is either NULL or an allocated C string.
         let value = unsafe { (self.api.get_property)(self.handle.as_ptr(), name.as_ptr()) };
@@ -1884,12 +1884,6 @@ impl Player {
     /// Frames mpv dropped because presentation fell behind.
     pub fn dropped_frames(&self) -> Option<u64> {
         self.property("frame-drop-count")?.parse().ok()
-    }
-
-    /// Read a libmpv diagnostic property without changing playback state.
-    /// Unavailable properties stay `None`, rather than being reported as zero.
-    pub fn diagnostic_property(&self, name: &str) -> Option<String> {
-        self.property(name)
     }
 
     /// The active hardware decoder, or `None` while decoding in software.
@@ -4006,14 +4000,19 @@ mod tests {
         Ok(())
     }
 
+    fn poll_ok(player: &Player) -> Result<()> {
+        for event in player.poll_events() {
+            if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
+                bail!("{error}");
+            }
+        }
+        Ok(())
+    }
+
     fn wait_for(player: &Player, mut condition: impl FnMut(&Player) -> bool) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            for event in player.poll_events() {
-                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                    bail!("{error}");
-                }
-            }
+            poll_ok(player)?;
             player.render(323, 183)?;
             if condition(player) {
                 return Ok(());
@@ -4385,11 +4384,7 @@ mod tests {
         ) -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
-                for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                        bail!("{error}");
-                    }
-                }
+                poll_ok(&player)?;
                 player.set_render_target(size.0, size.1);
                 while let Ok((tag, frame)) = frames.try_recv() {
                     let frame = frame.map_err(anyhow::Error::msg)?;
@@ -4562,11 +4557,7 @@ mod tests {
             let generation = player.frame_generation();
             let deadline = Instant::now() + Duration::from_secs(8);
             loop {
-                for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                        bail!("{error}");
-                    }
-                }
+                poll_ok(&player)?;
                 player.set_render_target(640, 360);
                 if let Some((tag, frame)) = next_frame(frames, Duration::from_millis(10)) {
                     let frame = frame.map_err(anyhow::Error::msg)?;
@@ -4619,11 +4610,7 @@ mod tests {
         let generation = player.frame_generation();
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            for event in player.poll_events() {
-                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                    bail!("{error}");
-                }
-            }
+            poll_ok(&player)?;
             player.set_render_target(320, 180);
             if let Some((tag, frame)) = next_frame(&mut frames, Duration::from_millis(10)) {
                 let frame = frame.map_err(anyhow::Error::msg)?;
@@ -4676,11 +4663,7 @@ mod tests {
         };
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            for event in player.poll_events() {
-                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                    bail!("{error}");
-                }
-            }
+            poll_ok(&player)?;
             player.set_render_target(size.0, size.1);
             drain(&mut frames, &mut reports)?;
             if reports > 0 && layer.read_shown().is_some() {
@@ -4857,11 +4840,7 @@ mod tests {
                 let shown = Instant::now();
                 let until = shown + wait;
                 while Instant::now() < until {
-                    for event in player.poll_events() {
-                        if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                            bail!("{path}: {error}");
-                        }
-                    }
+                    poll_ok(&player).with_context(|| path.to_string())?;
                     player.set_render_target(size.0, size.1);
                     while let Ok((tag, frame)) = frames.try_recv() {
                         let frame = frame.map_err(anyhow::Error::msg)?;
@@ -4998,11 +4977,7 @@ mod tests {
         let mut last_pixels = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            for event in player.poll_events() {
-                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                    bail!("{error}");
-                }
-            }
+            poll_ok(&player)?;
             if let Some(frame) = player.render(640, 360)? {
                 last_pixels = frame.pixels;
             }
@@ -5070,11 +5045,7 @@ mod tests {
             let deadline = Instant::now() + duration;
             let mut rendered = false;
             while Instant::now() < deadline {
-                for event in player.poll_events() {
-                    if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                        bail!("{error}");
-                    }
-                }
+                poll_ok(&player)?;
                 rendered |= player.render(320, 180)?.is_some();
                 thread::sleep(Duration::from_millis(16));
             }
@@ -5245,11 +5216,7 @@ mod tests {
         let mut rotation = 0;
         let mut rendered = 0;
         while rendered < 10 {
-            for event in player.poll_events() {
-                if let PlayerEvent::Error(error) | PlayerEvent::Failed(error) = event {
-                    bail!("{error}");
-                }
-            }
+            poll_ok(&player)?;
             let tracks = player.snapshot().tracks;
             let file = tracks
                 .iter()

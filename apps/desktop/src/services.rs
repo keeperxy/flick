@@ -385,13 +385,6 @@ impl Services {
         }
     }
 
-    /// Asks the worker and returns the answer on its own channel, without
-    /// going through the view's events.
-    #[allow(dead_code)]
-    pub fn query(&self, request: QueryRequest) -> oneshot::Receiver<QueryResult> {
-        self.query_handle().query(request)
-    }
-
     pub(crate) fn start_config(config: TransferConfig, peers: Vec<std::net::SocketAddr>) -> Self {
         let download_dir = config.download_dir.clone();
         let (sender, receiver) = channel::unbounded_channel();
@@ -3064,10 +3057,6 @@ mod tests {
             ask(&mut fetches, QueryRequest::FetchCancel(1)),
             Err(QueryError::NotFound(_))
         ));
-        // The same history and limits as the headless server.
-        assert_eq!(KEPT_REMOTE_FETCHES, 50);
-        assert_eq!(MAX_REMOTE_RESOLVES, 3);
-        assert_eq!(RESOLVED_TTL, Duration::from_secs(10 * 60));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

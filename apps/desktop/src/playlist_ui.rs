@@ -83,7 +83,14 @@ impl Flick {
                     cx.notify();
                     return;
                 }
-                self.open_stream_entry(url.clone(), Some(&item), origin, window, cx);
+                self.open_stream_with(
+                    super::StreamInput::Url(url.clone()),
+                    None,
+                    Some(&item),
+                    origin,
+                    window,
+                    cx,
+                );
             }
         }
     }

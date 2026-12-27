@@ -851,7 +851,7 @@ pub(crate) mod mac {
     };
     use crate::audio_dsp::volume_amplitude;
     use crate::audio_tap::Tap;
-    use crate::av_deinterlace::Deinterlacer;
+    use crate::av_deinterlace::{CMTime, CMTimeGetSeconds, Deinterlacer};
     use crate::av_software_video::SoftwareVideo;
     use crate::gpu_present::CGSize;
     use crate::mkv_hls::{Local, Server};
@@ -862,7 +862,7 @@ pub(crate) mod mac {
     use crate::subtitles::{Display, Frame, Wake};
     use crate::video_geometry::mac::{AffineTransform, PlayerLayer};
     use anyhow::Context;
-    use objc2::encode::{Encode, Encoding, RefEncode};
+    use objc2::encode::{Encoding, RefEncode};
     use objc2::rc::autoreleasepool;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -872,27 +872,6 @@ pub(crate) mod mac {
     use std::sync::Arc;
     use std::sync::{Once, OnceLock};
     use std::time::{Duration, Instant};
-
-    #[repr(C)]
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct CMTime {
-        value: i64,
-        timescale: i32,
-        flags: u32,
-        epoch: i64,
-    }
-
-    // SAFETY: CoreMedia's CMTime, an anonymous struct of these four fields.
-    unsafe impl Encode for CMTime {
-        const ENCODING: Encoding = Encoding::Struct(
-            "?",
-            &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING],
-        );
-    }
-    // SAFETY: a pointer to the struct above.
-    unsafe impl RefEncode for CMTime {
-        const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
-    }
 
     #[repr(C)]
     struct CMVideoDimensions {
@@ -911,7 +890,6 @@ pub(crate) mod mac {
 
     #[link(name = "CoreMedia", kind = "framework")]
     unsafe extern "C" {
-        fn CMTimeGetSeconds(time: CMTime) -> f64;
         fn CMTimeMakeWithSeconds(seconds: f64, timescale: i32) -> CMTime;
         static kCMTimeZero: CMTime;
         static kCMTimePositiveInfinity: CMTime;

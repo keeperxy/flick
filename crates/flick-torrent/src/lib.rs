@@ -102,10 +102,6 @@ fn validate_saved_folder(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn read_saved_metadata(state_dir: &Path) -> Result<Option<Vec<u8>>> {
-    read_saved_metadata_file(&state_dir.join("session.json")).await
-}
-
 async fn read_saved_metadata_file(path: &Path) -> Result<Option<Vec<u8>>> {
     let metadata = match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) => metadata,
@@ -172,7 +168,7 @@ async fn validate_saved_metainfo(state_dir: &Path, saved: &SavedOwnership) -> Re
 /// valid roots from a syntactically valid JSON document.
 pub async fn inspect_saved_transfer_ownership(state_dir: &Path) -> SavedTransferOwnership {
     let mut evidence = SavedTransferOwnership::default();
-    let bytes = match read_saved_metadata(state_dir).await {
+    let bytes = match read_saved_metadata_file(&state_dir.join("session.json")).await {
         Ok(Some(bytes)) => bytes,
         Ok(None) => {
             evidence.roots_complete = true;

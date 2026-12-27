@@ -273,13 +273,11 @@ mod tests {
             local.local_path(),
             Some(Path::new("/films/Night Train.mkv"))
         );
-        assert!(matches!(local, Source::Local(_)));
 
         let mut film = remote(Quality::Original);
         let source = Source::Remote(film.clone());
         assert_eq!(source.title(), "A Film");
         assert_eq!(source.local_path(), None);
-        assert!(matches!(source, Source::Remote(_)));
         film.title = "  ".into();
         assert_eq!(Source::Remote(film).title(), "Untitled video");
     }

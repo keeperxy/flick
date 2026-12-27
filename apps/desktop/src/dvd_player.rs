@@ -126,7 +126,7 @@ impl Playback {
         let info = &presentation.info;
         let osd = if info.buttons > 0 || presentation.picture.is_some() {
             player
-                .diagnostic_property("osd-dimensions")
+                .property("osd-dimensions")
                 .and_then(|value| serde_json::from_str::<Osd>(&value).ok())
         } else {
             None
@@ -277,9 +277,7 @@ impl Drop for Playback {
 }
 
 fn dvd_audio_track(player: &Player, physical: i32) -> Option<i64> {
-    let tracks: Vec<serde_json::Value> =
-        serde_json::from_str(&player.diagnostic_property("track-list")?).ok()?;
-    tracks.into_iter().find_map(|track| {
+    tracks(player).into_iter().find_map(|track| {
         // lavf's PES stream IDs encode the physical DVD audio index in the
         // low bits for AC-3, MPEG audio, LPCM, DTS, and SDDS.
         let source = track["src-id"].as_i64()?;
@@ -421,7 +419,7 @@ mod tests {
                 "Timed out waiting for DVD frame (position {}, eof {}, OSD {:?})",
                 snapshot.position,
                 snapshot.eof,
-                player.diagnostic_property("osd-dimensions")
+                player.property("osd-dimensions")
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -509,12 +507,10 @@ mod tests {
             view.info.title == 2 && (1.2..2.8).contains(&snapshot.position) && overlay
         })?;
         assert_eq!(
-            player
-                .diagnostic_property("audio-params/samplerate")
-                .as_deref(),
+            player.property("audio-params/samplerate").as_deref(),
             Some("48000")
         );
-        assert_eq!(player.diagnostic_property("sid").as_deref(), Some("no"));
+        assert_eq!(player.property("sid").as_deref(), Some("no"));
         if let Some(output) = &output {
             save_frame(&caption, &output.join("title-extras-caption.png"))?;
         }
@@ -531,7 +527,7 @@ mod tests {
     }
 
     fn audio_source(player: &Player) -> Option<String> {
-        player.diagnostic_property("current-tracks/audio/src-id")
+        player.property("current-tracks/audio/src-id")
     }
 
     /// The fixture's title 1 subtitle: its black box, left of the text,

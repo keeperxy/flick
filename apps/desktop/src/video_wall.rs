@@ -109,31 +109,16 @@ pub use mac::Wall;
 #[cfg(target_os = "macos")]
 mod mac {
     use super::{Grid, Picture, layout};
+    use crate::av_engine::mac::ns_string;
+    use crate::gpu_present::set_black;
     use crate::gpu_present::{CGPoint, CGRect, CGSize, SharedLayer};
     use crate::i18n::trf;
     use crate::video_geometry::{Geometry, VideoSize, mac::PlayerLayer};
     use anyhow::{Result, ensure};
-    use objc2::encode::{Encoding, RefEncode};
     use objc2::rc::autoreleasepool;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use std::sync::Arc;
-
-    #[repr(C)]
-    struct CGColor {
-        _private: [u8; 0],
-    }
-
-    // SAFETY: CGColorRef is `^{CGColor=}` in Objective-C method signatures.
-    unsafe impl RefEncode for CGColor {
-        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
-    }
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *mut CGColor;
-        fn CGColorRelease(color: *mut CGColor);
-    }
 
     // CAConstraintAttribute values.
     const MIN_X: i32 = 0;
@@ -158,21 +143,6 @@ mod mac {
         tiles: Vec<Tile>,
         layer: Arc<SharedLayer>,
         showing: Option<Picture>,
-    }
-
-    fn ns_string(text: &str) -> *mut AnyObject {
-        let text = std::ffi::CString::new(text).unwrap_or_default();
-        // SAFETY: a NUL-terminated UTF-8 string; the result is autoreleased.
-        unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
-    }
-
-    fn set_black(layer: *mut AnyObject) {
-        // SAFETY: a live layer; the color is copied by the layer.
-        unsafe {
-            let black = CGColorCreateSRGB(0., 0., 0., 1.);
-            let _: () = msg_send![layer, setBackgroundColor: black.cast_const()];
-            CGColorRelease(black);
-        }
     }
 
     impl Wall {

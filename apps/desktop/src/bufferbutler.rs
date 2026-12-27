@@ -413,6 +413,15 @@ struct ActiveFile {
 }
 
 impl ActiveFile {
+    fn sync(&mut self, state: &PlaybackState<'_>, position: f64, paused: bool) {
+        self.position = sanitize_non_negative(position);
+        if state.duration.is_finite() && state.duration > 0.0 {
+            self.duration = state.duration;
+        }
+        self.paused = paused;
+        self.speed = sanitize_speed(state.speed);
+    }
+
     fn current_skip(&self) -> Option<SkipSegment> {
         if self.skip_pending_end.is_some() {
             return None;
@@ -1157,12 +1166,7 @@ impl BufferButlerClient {
     /// Called before loading a new source so the previous active file closes cleanly.
     pub fn on_file_switching(&mut self, state: &PlaybackState<'_>) {
         if let Some(current) = &mut self.current {
-            current.position = sanitize_non_negative(state.position);
-            if state.duration.is_finite() && state.duration > 0.0 {
-                current.duration = state.duration;
-            }
-            current.paused = state.paused;
-            current.speed = sanitize_speed(state.speed);
+            current.sync(state, state.position, state.paused);
         }
         if self.current.is_some() {
             self.emit("ended", false, None);
@@ -1176,12 +1180,7 @@ impl BufferButlerClient {
             return;
         }
         if let Some(current) = &mut self.current {
-            current.position = sanitize_non_negative(state.position);
-            if state.duration.is_finite() && state.duration > 0.0 {
-                current.duration = state.duration;
-            }
-            current.paused = true;
-            current.speed = sanitize_speed(state.speed);
+            current.sync(state, state.position, true);
             self.emit("paused", false, None);
         }
     }
@@ -1387,12 +1386,7 @@ impl BufferButlerClient {
                 current.pending_eof_decision = None;
                 current.eof_unpaired_fallback = false;
             }
-            current.position = sanitize_non_negative(target_position);
-            if state.duration.is_finite() && state.duration > 0.0 {
-                current.duration = state.duration;
-            }
-            current.paused = state.paused;
-            current.speed = sanitize_speed(state.speed);
+            current.sync(state, target_position, state.paused);
             current.last_progress_sent = Instant::now();
             self.emit("progress", true, None);
         }
@@ -1412,12 +1406,7 @@ impl BufferButlerClient {
         if current.generation != generation || current.skip_pending_end.is_some() {
             return None;
         }
-        current.position = sanitize_non_negative(state.position);
-        if state.duration.is_finite() && state.duration > 0.0 {
-            current.duration = state.duration;
-        }
-        current.paused = state.paused;
-        current.speed = sanitize_speed(state.speed);
+        current.sync(state, state.position, state.paused);
 
         let segment = current.current_skip()?;
         if segment.kind != kind {
@@ -1441,12 +1430,7 @@ impl BufferButlerClient {
             return;
         }
         current.manual_seek_seen = true;
-        current.position = sanitize_non_negative(target);
-        if state.duration.is_finite() && state.duration > 0.0 {
-            current.duration = state.duration;
-        }
-        current.paused = state.paused;
-        current.speed = sanitize_speed(state.speed);
+        current.sync(state, target, state.paused);
         current.skip_pending_end = Some((current.position, Instant::now()));
         current.last_progress_sent = Instant::now();
         self.emit("progress", true, Some(kind.as_str()));
@@ -1459,12 +1443,7 @@ impl BufferButlerClient {
         let Some(current) = &mut self.current else {
             return EofDecision::Unmanaged;
         };
-        current.position = sanitize_non_negative(state.position);
-        if state.duration.is_finite() && state.duration > 0.0 {
-            current.duration = state.duration;
-        }
-        current.paused = state.paused;
-        current.speed = sanitize_speed(state.speed);
+        current.sync(state, state.position, state.paused);
         if self.config.is_none() {
             return EofDecision::Unmanaged;
         }
@@ -1482,12 +1461,7 @@ impl BufferButlerClient {
     pub fn shutdown(&mut self, state: &PlaybackState<'_>) {
         let final_event = match (&self.config, &mut self.current) {
             (Some(config), Some(current)) => {
-                current.position = sanitize_non_negative(state.position);
-                if state.duration.is_finite() && state.duration > 0.0 {
-                    current.duration = state.duration;
-                }
-                current.paused = true;
-                current.speed = sanitize_speed(state.speed);
+                current.sync(state, state.position, true);
                 self.sequence = self.sequence.wrapping_add(1);
                 Some((
                     config.clone(),

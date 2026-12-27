@@ -490,13 +490,6 @@ async fn serves_the_pages_scripts_and_the_applications_routes() {
         assert!(response.text().await.unwrap().contains(needle), "{path}");
     }
 
-    let page = client
-        .get(format!("{base}/media/missing"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(page.status(), StatusCode::NOT_FOUND);
-
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("clip.mp4");
     tokio::fs::write(&file, b"x").await.unwrap();

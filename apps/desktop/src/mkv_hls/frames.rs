@@ -130,21 +130,9 @@ pub fn is_dependent(frame: &[u8]) -> bool {
 /// What a Blu-ray LPCM PES payload's four-byte header says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lpcm {
-    /// Bytes of samples after the header.
-    pub payload: usize,
     pub channels: u16,
     pub rate: u32,
     pub bits: u16,
-}
-
-impl Lpcm {
-    /// Sample frames in the payload: channels are stored in pairs (an odd
-    /// count has an empty one), 20-bit samples in three bytes.
-    #[cfg(test)]
-    pub fn samples(&self) -> usize {
-        let stored = usize::from(self.channels.div_ceil(2) * 2);
-        self.payload / (stored * if self.bits == 16 { 2 } else { 3 })
-    }
 }
 
 pub fn lpcm(data: &[u8]) -> Result<Lpcm> {
@@ -173,7 +161,6 @@ pub fn lpcm(data: &[u8]) -> Result<Lpcm> {
         _ => bail!("Reserved LPCM sample size"),
     };
     Ok(Lpcm {
-        payload: usize::from(u16::from_be_bytes([data[0], data[1]])),
         channels,
         rate,
         bits,
@@ -662,7 +649,6 @@ pub fn sample_entry(framing: Framing, first: &[u8], config: Option<&[u8]>) -> Re
                 let (config, rate) = super::codecs::ac3(first)?;
                 (*b"ac-3", config, 2, rate, 1536)
             } else {
-                let len = dolby(first)?.len;
                 let header =
                     super::codecs::eac3(first.get(..len).context("Truncated E-AC-3 frame")?)?;
                 (*b"ec-3", header.config, 2, header.rate, header.samples)
@@ -913,21 +899,17 @@ mod tests {
         assert_eq!(
             surround,
             Lpcm {
-                payload: 960,
                 channels: 6,
                 rate: 48000,
                 bits: 16
             }
         );
-        assert_eq!(surround.samples(), 80);
         // Mono, 96 kHz, 24-bit: stored as a pair.
         let mono = lpcm(&[0, 48, 0x14, 0xc0]).unwrap();
         assert_eq!((mono.channels, mono.rate, mono.bits), (1, 96000, 24));
-        assert_eq!(mono.samples(), 8);
         // Three channels, 192 kHz, 20-bit in three bytes, padded to four.
         let three = lpcm(&[0, 72, 0x45, 0x80]).unwrap();
         assert_eq!((three.channels, three.rate, three.bits), (3, 192000, 20));
-        assert_eq!(three.samples(), 6);
         // 7.1 and 2/2.
         assert_eq!(lpcm(&[0, 0, 0xb1, 0xc0]).unwrap().channels, 8);
         assert_eq!(lpcm(&[0, 0, 0x71, 0x40]).unwrap().channels, 4);

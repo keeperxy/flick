@@ -313,7 +313,7 @@ impl Render for PipView {
                     window.start_window_move();
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
                     "space" => this.flick(cx, |flick, cx| {
                         flick.command(&["cycle", "pause"], cx);
@@ -321,7 +321,6 @@ impl Render for PipView {
                     "escape" => this.flick(cx, |flick, cx| flick.close_pip(true, cx)),
                     _ => return,
                 }
-                let _ = window;
                 cx.stop_propagation();
             }))
             .when_some(frame, |d, frame| d.child(frame))

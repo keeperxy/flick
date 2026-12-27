@@ -475,7 +475,6 @@ impl Flick {
         if next.entry.start.is_some()
             || next_path == path.as_path()
             || !flick_tags::is_audio(next_path)
-            || playlist_ui::is_playlist(next_path)
             || !next_path.is_file()
             || self.incomplete_files.contains(next_path)
             || self.incomplete_torrent_file(next_path).is_some()

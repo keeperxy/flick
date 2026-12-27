@@ -32,7 +32,6 @@ impl Clone for Cache {
 pub(super) struct Index {
     pub library: HashMap<PathBuf, usize>,
     pub recent: HashMap<PathBuf, usize>,
-    pub recent_order: HashMap<PathBuf, usize>,
     pub finished: HashSet<PathBuf>,
     pub torrent: HashMap<TorrentIdentity, usize>,
     pub removed: HashSet<PathBuf>,
@@ -50,8 +49,6 @@ impl Index {
         }
         for (i, file) in settings.recent.iter().enumerate() {
             index.recent.entry(file.path.clone()).or_insert(i);
-            // Legacy watched sorting used HashMap::collect (last duplicate wins).
-            index.recent_order.insert(file.path.clone(), i);
             if file.finished {
                 index.finished.insert(file.path.clone());
             }
@@ -113,7 +110,7 @@ impl Index {
         title.sort_by(|a, b| self.titles[*a].cmp(&self.titles[*b]));
         let mut watched = added.clone();
         watched.sort_by_key(|i| {
-            self.recent_order
+            self.recent
                 .get(&settings.library[*i].path)
                 .copied()
                 .unwrap_or(usize::MAX)

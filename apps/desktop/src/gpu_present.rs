@@ -13,6 +13,7 @@
 //! picture. They share only the layer, whose `contents` is set inside an
 //! explicit Core Animation transaction, which is safe from any thread.
 
+use crate::av_engine::mac::ns_string;
 use anyhow::{Result, bail, ensure};
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::autoreleasepool;
@@ -519,6 +520,15 @@ impl Drop for SurfaceHandle {
 unsafe impl Send for SharedLayer {}
 unsafe impl Sync for SharedLayer {}
 
+pub(crate) unsafe fn set_black(layer: *mut AnyObject) {
+    // SAFETY: a live layer; the color is copied by the layer.
+    unsafe {
+        let black = CGColorCreateSRGB(0., 0., 0., 1.);
+        let _: () = msg_send![layer, setBackgroundColor: black.cast_const()];
+        CGColorRelease(black);
+    }
+}
+
 impl SharedLayer {
     /// A black layer with nothing to show yet.
     pub fn new() -> Result<Self> {
@@ -527,10 +537,8 @@ impl SharedLayer {
             unsafe {
                 let layer: *mut AnyObject = msg_send![class!(CALayer), new];
                 ensure!(!layer.is_null(), "Could not create the video layer");
-                let black = CGColorCreateSRGB(0., 0., 0., 1.);
-                let _: () = msg_send![layer, setBackgroundColor: black.cast_const()];
-                CGColorRelease(black);
-                let gravity = ns_string(c"resize");
+                set_black(layer);
+                let gravity = ns_string("resize");
                 let _: () = msg_send![layer, setContentsGravity: gravity];
                 let _: () = msg_send![layer, setOpaque: true];
                 Ok(Self {
@@ -613,7 +621,7 @@ impl SharedLayer {
                 let transaction = class!(CATransaction);
                 let _: () = msg_send![transaction, begin];
                 let _: () = msg_send![transaction, setDisableActions: true];
-                let gravity = ns_string(if fit { c"resizeAspect" } else { c"resize" });
+                let gravity = ns_string(if fit { "resizeAspect" } else { "resize" });
                 let _: () = msg_send![self.layer, setContentsGravity: gravity];
                 let _: () = msg_send![transaction, commit];
             }
@@ -647,11 +655,6 @@ impl Drop for SharedLayer {
             let _: () = msg_send![self.layer, release];
         }
     }
-}
-
-fn ns_string(text: &CStr) -> *mut AnyObject {
-    // SAFETY: a NUL-terminated UTF-8 string; the result is autoreleased.
-    unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
 }
 
 /// The view that hosts the video layer, beneath GPUI's view in whichever

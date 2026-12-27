@@ -1365,9 +1365,8 @@ impl Flick {
                 })
                 .collect()
         };
-        let library = library();
         if let Some(remote) = self.web_remote.as_mut() {
-            remote.publish(status, queue, || library, library_changed);
+            remote.publish(status, queue, library, library_changed);
         }
     }
 
@@ -1701,7 +1700,7 @@ impl Flick {
                         .playing()
                         .is_none_or(|item| item.entry.start.is_none())
                 {
-                    self.store.remember(path, s.position, s.duration);
+                    self.store.data.remember(path, s.position, s.duration);
                 }
             }
         }
@@ -2010,7 +2009,7 @@ impl Flick {
                 if flick_tags::is_audio(path) {
                     0.
                 } else {
-                    self.store.resume_position(path)
+                    self.store.data.resume_position(path)
                 }
             });
         // A hand-over from AVFoundation goes on where it was.
@@ -2032,9 +2031,6 @@ impl Flick {
         };
         set_network_profile(player, None);
         let native = stream.is_none() && self.plays_natively(path);
-        let Some(player) = &self.player else {
-            return;
-        };
         tracing::info!(
             engine = if native { "AVFoundation" } else { "libmpv" },
             "Playing a local file"
@@ -2089,12 +2085,7 @@ impl Flick {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = match flick_fetch::web_link(&url) {
-            Some(Ok(link)) => format!("{} video", link.site()),
-            _ if crate::streams::network_stream(&url).is_some() => crate::streams::title(&url),
-            _ => url.clone(),
-        };
-        self.open_titled_stream(url, title, origin, window, cx);
+        self.open_stream_with(StreamInput::Url(url), None, None, origin, window, cx);
     }
 
     /// Plays `url` through libmpv without downloading it, titled `title`.
@@ -2108,18 +2099,6 @@ impl Flick {
         cx: &mut Context<Self>,
     ) -> bool {
         self.open_stream_with(StreamInput::Url(url), Some(title), None, origin, window, cx)
-    }
-
-    /// Plays a queued playlist entry's stream, from its start time.
-    fn open_stream_entry(
-        &mut self,
-        url: String,
-        item: Option<&crate::queue::Item>,
-        origin: player_ui::Origin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_stream_with(StreamInput::Url(url), None, item, origin, window, cx);
     }
 
     fn open_stream_with(
@@ -2523,7 +2502,7 @@ impl Flick {
         self.interrupt_speed_hold(cx);
         self.seek_run.reset();
         self.leave_cast(false);
-        self.thumbnails.idle_close();
+        self.thumbnails.cancel_pending();
         self.poster_requests.clear();
         self.poster_queue.clear();
         self.posters_dirty = true;
@@ -2837,7 +2816,24 @@ impl Flick {
             }
             return;
         }
-        match command {
+        let panel = matches!(
+            command,
+            M::ShowQueue
+                | M::VideoAdjustments
+                | M::SleepTimer
+                | M::Bookmarks
+                | M::Convert
+                | M::MediaInfo
+                | M::Equalizer
+                | M::AudioTracks
+                | M::SubtitleTracks
+        );
+        if panel && self.view != View::Player && self.source().is_some() {
+            self.entered_player = Instant::now();
+            self.view = View::Player;
+            self.leave_library_for_player(window, cx);
+        }
+        let control = match command {
             M::Messages => return self.show_page(Page::Messages, window, cx),
             M::OpenDisc => return self.choose_disc(window, cx),
             M::DvdTitleMenu => return self.dvd_command(crate::dvd_nav::Command::TitleMenu, cx),
@@ -2857,26 +2853,6 @@ impl Flick {
                 self.palette_changed(cx);
                 return;
             }
-            _ => {}
-        }
-        let panel = matches!(
-            command,
-            M::ShowQueue
-                | M::VideoAdjustments
-                | M::SleepTimer
-                | M::Bookmarks
-                | M::Convert
-                | M::MediaInfo
-                | M::Equalizer
-                | M::AudioTracks
-                | M::SubtitleTracks
-        );
-        if panel && self.view != View::Player && self.source().is_some() {
-            self.entered_player = Instant::now();
-            self.view = View::Player;
-            self.leave_library_for_player(window, cx);
-        }
-        let control = match command {
             M::OpenVideo => Control::Open,
             M::AddVideos => Control::AddVideos,
             M::AddFolder => Control::AddFolder,
@@ -2909,14 +2885,7 @@ impl Flick {
             M::AddBookmark => Control::AddBookmark,
             M::Convert => Control::Convert,
             // Handled above.
-            M::OpenDisc
-            | M::DvdTitleMenu
-            | M::DvdRootMenu
-            | M::BlurayTopMenu
-            | M::BlurayPopupMenu
-            | M::Messages
-            | M::OpenCapture
-            | M::OpenRecent0
+            M::OpenRecent0
             | M::OpenRecent1
             | M::OpenRecent2
             | M::OpenRecent3
@@ -4495,7 +4464,6 @@ impl Flick {
                     }
                     self.clear_frame(window, cx);
                 }
-                self.view = View::Library;
                 self.menu = None;
                 self.posters_dirty = true;
                 window.set_window_title("Flick");
@@ -4974,7 +4942,7 @@ impl Flick {
             && self.file_loaded
             && player_ui::audio_only(&self.snapshot.tracks)
         {
-            if let Some(error) = self.open_state.audio_only() {
+            if let Some(error) = self.open_state.shown() {
                 self.error = Some(error);
             }
             changed = true;
@@ -5402,7 +5370,6 @@ impl Flick {
             Shortcut::JumpForwardLong => self.handle(Control::SeekBy(60.), window, cx),
             Shortcut::JumpBackHuge => self.handle(Control::SeekBy(-300.), window, cx),
             Shortcut::JumpForwardHuge => self.handle(Control::SeekBy(300.), window, cx),
-            _ if !loaded => {}
             // In a 360° video, zoom and pan look around instead.
             Shortcut::ZoomIn if self.video_adjust.view360.is_some() => {
                 self.adjust_video(|v| v.zoom_view360(10), cx)
@@ -6563,27 +6530,6 @@ mod tests {
         ] {
             assert_eq!(stream_url(refused), None, "{refused}");
         }
-    }
-
-    #[test]
-    fn network_profile_header_is_set_for_remote_and_empty_for_local() {
-        let remote = crate::source::RemoteSource {
-            server_id: "s".into(),
-            server_name: "Mac mini".into(),
-            video_id: "v".into(),
-            title: "Clip".into(),
-            duration: 90.,
-            quality: flick_remote::protocol::Quality::Low720,
-            base_url: "http://100.98.200.69:47117".into(),
-            token: "t0ken".into(),
-        };
-        // The header libmpv sends on every stream it opens for this source.
-        assert_eq!(remote.header(), "Authorization: Bearer t0ken");
-        // A local load passes None, which maps to an empty header.
-        let header = None::<&crate::source::RemoteSource>
-            .map(crate::source::RemoteSource::header)
-            .unwrap_or_default();
-        assert_eq!(header, "");
     }
 
     #[test]

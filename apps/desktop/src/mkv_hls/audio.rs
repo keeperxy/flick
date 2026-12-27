@@ -46,14 +46,13 @@ pub fn copy(track: &TrackEntry, first: &[u8]) -> Result<Audio> {
             let (rate, channels, samples) = mp3_header(first)?;
             (*b".mp3", Vec::new(), channels, rate, samples)
         }
-        id => {
+        _ => {
             let pcm = copied_pcm(track)?;
             let frame_bytes = pcm.frame_bytes();
             ensure!(
                 !first.is_empty() && first.len().is_multiple_of(frame_bytes),
                 "PCM block is not whole frames"
             );
-            debug_assert!(id.starts_with("A_PCM/"));
             let samples = u32::try_from(first.len() / frame_bytes)?;
             return Ok(pcm_audio(&pcm, samples, delay));
         }

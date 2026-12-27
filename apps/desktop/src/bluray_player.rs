@@ -34,7 +34,7 @@ fn text_track(id: &str) -> Option<u32> {
 /// libmpv's tracks, from `track-list`.
 pub(crate) fn tracks(player: &Player) -> Vec<Value> {
     player
-        .diagnostic_property("track-list")
+        .property("track-list")
         .and_then(|list| serde_json::from_str(&list).ok())
         .unwrap_or_default()
 }
@@ -219,7 +219,7 @@ impl Playback {
             || presentation.text.is_some()
         {
             player
-                .diagnostic_property("osd-dimensions")
+                .property("osd-dimensions")
                 .and_then(|value| serde_json::from_str::<Osd>(&value).ok())
         } else {
             None
@@ -638,7 +638,7 @@ mod tests {
     }
 
     fn source(player: &Player, kind: &str) -> Option<String> {
-        player.diagnostic_property(&format!("current-tracks/{kind}/src-id"))
+        player.property(&format!("current-tracks/{kind}/src-id"))
     }
 
     /// libmpv's id for the track of `kind` from demuxer ID `source`.

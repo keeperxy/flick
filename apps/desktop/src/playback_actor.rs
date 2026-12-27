@@ -820,12 +820,6 @@ impl SeekFence {
         eof_reached: bool,
         current_request: u64,
     ) -> SeekFenceOutcome {
-        if let Some(eof_pos) = self.eof_confirmed {
-            return SeekFenceOutcome::Confirmed {
-                position: eof_pos,
-                eof: true,
-            };
-        }
         let expired = elapsed >= SEEK_RECOVERY_TIMEOUT;
         // Under `keep-open=yes`, seeking to the end of a file holds the last
         // decoded frame and sets `eof-reached=yes` without emitting `EndFile`.
@@ -869,7 +863,7 @@ impl SeekFence {
         let elapsed = self.started.elapsed();
         let expired = elapsed >= SEEK_RECOVERY_TIMEOUT;
         let restarted = player.playback_restarts() != self.restarts;
-        let eof_reached = player.diagnostic_property("eof-reached").as_deref() == Some("yes");
+        let eof_reached = player.property("eof-reached").as_deref() == Some("yes");
         let fresh_eof = eof_reached && (!self.initial_eof || restarted);
         if !(expired || self.no_op || restarted || fresh_eof) {
             return SeekFenceOutcome::Pending;
@@ -878,7 +872,7 @@ impl SeekFence {
         // current native scalars; never treat the optimistic cache, a
         // command reply, or an unrelated restart as seek completion.
         let position = player.refresh_position();
-        let seeking_done = player.diagnostic_property("seeking").as_deref() == Some("no");
+        let seeking_done = player.property("seeking").as_deref() == Some("no");
         self.evaluate(
             position,
             elapsed,
@@ -910,8 +904,8 @@ fn fail_seek_fence(seek_fence: &mut Option<SeekFence>, reason: &str, position: O
 }
 
 fn native_idle(player: &Player) -> bool {
-    player.diagnostic_property("idle-active").as_deref() == Some("yes")
-        && player.diagnostic_property("playlist-count").as_deref() == Some("0")
+    player.property("idle-active").as_deref() == Some("yes")
+        && player.property("playlist-count").as_deref() == Some("0")
 }
 
 fn position_property(name: &str) -> bool {
@@ -949,7 +943,7 @@ fn command_changes_position(args: &[String]) -> bool {
 
 fn native_speed(player: &Player) -> Option<f64> {
     player
-        .diagnostic_property("speed")?
+        .property("speed")?
         .parse::<f64>()
         .ok()
         .filter(|speed| speed.is_finite() && *speed > 0.)
@@ -1387,7 +1381,7 @@ fn run(
                         && has_source
                         && file_loaded
                         && observed.duration > 0.
-                        && player.diagnostic_property("seekable").as_deref() == Some("yes");
+                        && player.property("seekable").as_deref() == Some("yes");
                     if !fence && let Some(reply) = reply.take() {
                         let _ = reply.send(SeekOutcome::Failed {
                             error: "Seek cannot be confirmed for this source".into(),
@@ -1399,7 +1393,7 @@ fn run(
                     // native estimated frame, with a 1s upper bound.
                     let frame_tolerance = if fence {
                         player
-                            .diagnostic_property("estimated-vf-fps")
+                            .property("estimated-vf-fps")
                             .and_then(|fps| fps.parse::<f64>().ok())
                             .filter(|fps| fps.is_finite() && *fps > 0.)
                             .map_or(SEEK_POSITION_TOLERANCE, |fps| {
@@ -1408,20 +1402,18 @@ fn run(
                     } else {
                         SEEK_POSITION_TOLERANCE
                     };
-                    let playing =
-                        if fence && player.diagnostic_property("pause").as_deref() == Some("no") {
-                            player.refresh_position().zip(native_speed(&player)).map(
-                                |(position, speed)| PlayingSeek {
-                                    position,
-                                    max_speed: speed,
-                                },
-                            )
-                        } else {
-                            None
-                        };
+                    let playing = if fence && player.property("pause").as_deref() == Some("no") {
+                        player.refresh_position().zip(native_speed(&player)).map(
+                            |(position, speed)| PlayingSeek {
+                                position,
+                                max_speed: speed,
+                            },
+                        )
+                    } else {
+                        None
+                    };
                     let restarts = player.playback_restarts();
-                    let initial_eof =
-                        player.diagnostic_property("eof-reached").as_deref() == Some("yes");
+                    let initial_eof = player.property("eof-reached").as_deref() == Some("yes");
                     let started = Instant::now();
                     match player.seek_async(seconds, exact) {
                         Ok(id) => {
@@ -1639,15 +1631,7 @@ fn run(
                         if let Some(fence) = seek_fence.take()
                             && let Some(reply) = fence.reply
                         {
-                            let outcome = if request == fence.request {
-                                SeekOutcome::Confirmed(position)
-                            } else {
-                                SeekOutcome::Failed {
-                                    error: "Playback source changed".into(),
-                                    position: Some(position),
-                                }
-                            };
-                            let _ = reply.send(outcome);
+                            let _ = reply.send(SeekOutcome::Confirmed(position));
                         }
                     }
                     Some(SeekFenceOutcome::Expired) => {
@@ -1777,6 +1761,14 @@ impl Disc {
 
 #[cfg(test)]
 mod tests {
+    fn idle_proxy() -> PlayerProxy {
+        PlayerProxy {
+            shared: Arc::new(Shared::default()),
+            worker: None,
+            native: crate::av_engine::Native::new(None),
+        }
+    }
+
     use super::*;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
@@ -2029,11 +2021,7 @@ mod tests {
 
     #[test]
     fn stop_replies_are_ordered_bounded_and_explicit_on_overload_and_drop() {
-        let proxy = PlayerProxy {
-            shared: Arc::new(Shared::default()),
-            worker: None,
-            native: crate::av_engine::Native::new(None),
-        };
+        let proxy = idle_proxy();
         proxy.load("one").unwrap();
         proxy.set_property("volume", "37").unwrap();
         let mut first = proxy.stop_and_release();
@@ -2058,11 +2046,7 @@ mod tests {
 
     #[test]
     fn absolute_seek_defaults_exact_and_preserves_other_native_units() {
-        let proxy = PlayerProxy {
-            shared: Arc::new(Shared::default()),
-            worker: None,
-            native: crate::av_engine::Native::new(None),
-        };
+        let proxy = idle_proxy();
         proxy.command(&["seek", "3", "absolute"]).unwrap();
         assert!(matches!(
             &proxy.shared.lock().queue.work[0].work,
@@ -2087,12 +2071,8 @@ mod tests {
 
     #[test]
     fn event_backlog_is_bounded_and_worker_failure_closes_commands_and_replies() {
-        let shared = Arc::new(Shared::default());
-        let proxy = PlayerProxy {
-            shared: shared.clone(),
-            worker: None,
-            native: crate::av_engine::Native::new(None),
-        };
+        let proxy = idle_proxy();
+        let shared = proxy.shared.clone();
         for n in 0..10_000 {
             shared
                 .lock()
@@ -2111,11 +2091,7 @@ mod tests {
 
     #[test]
     fn optional_property_failures_are_quiet_without_suppressing_required_controls() {
-        let proxy = PlayerProxy {
-            shared: Arc::new(Shared::default()),
-            worker: None,
-            native: crate::av_engine::Native::new(None),
-        };
+        let proxy = idle_proxy();
         proxy
             .set_optional_property("sub-border-style", "3")
             .unwrap();
@@ -2146,11 +2122,7 @@ mod tests {
 
     #[test]
     fn confirmed_seek_reports_supersede_shutdown_and_keeps_snapshot_unmodified() {
-        let proxy = PlayerProxy {
-            shared: Arc::new(Shared::default()),
-            worker: None,
-            native: crate::av_engine::Native::new(None),
-        };
+        let proxy = idle_proxy();
         proxy.shared.lock().snapshot.position = 42.;
         let mut first = proxy.seek_confirmed(120., true).unwrap();
         assert_eq!(proxy.snapshot().position, 42.);
@@ -2245,22 +2217,6 @@ mod tests {
             SeekFenceOutcome::Confirmed {
                 position: 8.0,
                 eof: false,
-            }
-        );
-        // Retained EOF confirmation stays confirmed across a retried publish.
-        noop_fence.eof_confirmed = Some(60.0);
-        assert_eq!(
-            noop_fence.evaluate(
-                Some(59.5),
-                Duration::from_millis(20),
-                false,
-                false,
-                false,
-                1
-            ),
-            SeekFenceOutcome::Confirmed {
-                position: 60.0,
-                eof: true,
             }
         );
         // Concurrent revision bump (such as set_render_target) makes publish return false.

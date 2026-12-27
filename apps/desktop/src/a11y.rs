@@ -224,8 +224,8 @@ pub(crate) trait A11yExt: ParentElement + Sized {
             use std::panic::Location;
             let location = Location::caller();
             self.child(
-                gpui::canvas(frame::LayoutBounds::new, move |_, bounds, window, cx| {
-                    frame::record(node, location, &bounds, window, cx);
+                gpui::canvas(frame::LayoutBounds::new, move |_, bounds, window, _| {
+                    frame::record(node, location, &bounds, window);
                 })
                 .absolute()
                 .top_0()
@@ -525,10 +525,6 @@ mod frame {
 
     impl LayoutBounds {
         pub(super) fn new(bounds: Bounds<Pixels>, window: &mut Window, _: &mut App) -> Self {
-            Self::clipped(bounds, window)
-        }
-
-        fn clipped(bounds: Bounds<Pixels>, window: &Window) -> Self {
             Self {
                 visible: bounds.intersect(&window.content_mask().bounds),
                 #[cfg(any(target_os = "linux", windows))]
@@ -636,7 +632,7 @@ mod frame {
             cx: &mut App,
         ) -> LayoutBounds {
             self.child.prepaint(window, cx);
-            LayoutBounds::clipped(bounds, window)
+            LayoutBounds::new(bounds, window, cx)
         }
 
         fn paint(
@@ -655,7 +651,7 @@ mod frame {
                 .clone()
                 .and_then(|handle| scrollbar(&node, bounds.visible, handle));
             let modal = node.role == Role::Dialog;
-            let id = record(node, self.at, bounds, window, cx);
+            let id = record(node, self.at, bounds, window);
             let window_id = window.window_handle().window_id();
             #[cfg(any(target_os = "linux", windows))]
             let mut outer_scroll = None;
@@ -672,13 +668,7 @@ mod frame {
             });
             self.child.paint(window, cx);
             if let Some((scrollbar, bounds)) = scrollbar {
-                record(
-                    scrollbar,
-                    self.at,
-                    &LayoutBounds::unclipped(bounds),
-                    window,
-                    cx,
-                );
+                record(scrollbar, self.at, &LayoutBounds::unclipped(bounds), window);
             }
             FRAMES.with_borrow_mut(|frames| {
                 if let Some(frame) = frames.get_mut(&window_id) {
@@ -728,7 +718,6 @@ mod frame {
         at: &'static Location<'static>,
         layout: &LayoutBounds,
         window: &Window,
-        _: &App,
     ) -> Option<Id> {
         let bounds = layout.visible;
         let to_f64 = |p: Pixels| f64::from(f32::from(p));

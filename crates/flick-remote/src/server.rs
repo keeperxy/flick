@@ -1264,11 +1264,8 @@ impl MediaCache {
         if self.encoder.is_none() {
             return;
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
         let cache = self.clone();
-        handle.spawn(async move {
+        tokio::spawn(async move {
             for id in &index.order {
                 if *stopped.borrow() {
                     break;
@@ -1279,9 +1276,7 @@ impl MediaCache {
                 if !entry.complete || !entry.on_disk() {
                     continue;
                 }
-                if cache.cached(&entry.path).is_none() {
-                    cache.inspect(&entry.path).await;
-                }
+                cache.inspect(&entry.path).await;
             }
         });
     }

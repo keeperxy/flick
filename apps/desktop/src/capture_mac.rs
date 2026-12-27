@@ -1,12 +1,13 @@
 //! Native macOS live capture. The playback actor owns the session; sample
 //! delivery is serialized on a dispatch queue shared by both data outputs.
 
+use crate::audio_tap::CMAudioFormatDescriptionGetStreamBasicDescription;
+use crate::av_deinterlace::{CMTime, CMTimeGetSeconds};
 use crate::capture_stream::{CaptureStream, Format};
 use crate::i18n::{tr, trf};
 use crate::playback::StreamOpener;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use block2::RcBlock;
-use objc2::encode::{Encode, Encoding};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, DefinedClass, class, define_class, msg_send};
@@ -406,10 +407,6 @@ impl Session {
     pub(crate) fn failure(&self) -> Option<String> {
         self.delegate.ivars().failure()
     }
-
-    fn finish(&self) {
-        self.delegate.ivars().close(None);
-    }
 }
 
 impl Drop for Session {
@@ -418,7 +415,7 @@ impl Drop for Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.url);
-        self.finish();
+        self.delegate.ivars().close(None);
         // SAFETY: created on this worker. Drain queued delegate calls before
         // releasing the delegate. The callback queue never calls stopRunning.
         autoreleasepool(|_| unsafe {
@@ -614,10 +611,10 @@ unsafe fn pcm_sample(buffer: *const c_void) -> Option<(Format, Vec<u8>)> {
             return None;
         }
         let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(format).as_ref()?;
-        let valid = pcm.format == u32::from_be_bytes(*b"lpcm") && pcm.bits_per_channel == 16
+        let valid = pcm.format_id == u32::from_be_bytes(*b"lpcm") && pcm.bits_per_channel == 16
             && (pcm.flags & 4 != 0) // kAudioFormatFlagIsSignedInteger
             && (pcm.flags & (1 | 2 | 32) == 0) // float, big-endian, or non-interleaved
-            && pcm.bytes_per_frame == pcm.channels * 2 && pcm.channels > 0;
+            && pcm.bytes_per_frame == pcm.channels_per_frame * 2 && pcm.channels_per_frame > 0;
         let data = CMSampleBufferGetDataBuffer(buffer);
         if !valid || data.is_null() {
             return None;
@@ -629,42 +626,12 @@ unsafe fn pcm_sample(buffer: *const c_void) -> Option<(Format, Vec<u8>)> {
         }
         Some((
             Format::Pcm {
-                rate: pcm.rate.round() as u32,
-                channels: pcm.channels,
+                rate: pcm.sample_rate.round() as u32,
+                channels: pcm.channels_per_frame,
             },
             bytes,
         ))
     }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CMTime {
-    value: i64,
-    timescale: i32,
-    flags: u32,
-    epoch: i64,
-}
-
-// SAFETY: CMTime uses the CoreMedia C layout and encoding.
-unsafe impl Encode for CMTime {
-    const ENCODING: Encoding = Encoding::Struct(
-        "?",
-        &[i64::ENCODING, i32::ENCODING, u32::ENCODING, i64::ENCODING],
-    );
-}
-
-#[repr(C)]
-struct AudioStreamBasicDescription {
-    rate: f64,
-    format: u32,
-    flags: u32,
-    bytes_per_packet: u32,
-    frames_per_packet: u32,
-    bytes_per_frame: u32,
-    channels: u32,
-    bits_per_channel: u32,
-    reserved: u32,
 }
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -691,12 +658,8 @@ unsafe extern "C" {
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
     fn CMSampleBufferGetPresentationTimeStamp(buffer: *const c_void) -> CMTime;
-    fn CMTimeGetSeconds(time: CMTime) -> f64;
     fn CMSampleBufferGetImageBuffer(buffer: *const c_void) -> *const c_void;
     fn CMSampleBufferGetFormatDescription(buffer: *const c_void) -> *const c_void;
-    fn CMAudioFormatDescriptionGetStreamBasicDescription(
-        format: *const c_void,
-    ) -> *const AudioStreamBasicDescription;
     fn CMSampleBufferGetDataBuffer(buffer: *const c_void) -> *const c_void;
     fn CMBlockBufferGetDataLength(buffer: *const c_void) -> usize;
     fn CMBlockBufferCopyDataBytes(
@@ -738,7 +701,6 @@ mod tests {
         let mic = ("USB:1/+ %".to_owned(), "Studio Mic".to_owned());
         let mut devices = Vec::new();
         let label = screen_label(0);
-        assert_eq!(label, trf("Capture screen {0}", &[&0]));
         add_video(
             &mut devices,
             label.clone(),

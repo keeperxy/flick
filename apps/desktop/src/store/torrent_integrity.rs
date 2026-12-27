@@ -15,7 +15,7 @@ pub struct UnverifiedTorrentFile {
     pub identity: TorrentIdentity,
 }
 
-fn identity(infohash: &str, file_index: usize) -> Option<TorrentIdentity> {
+pub(super) fn identity(infohash: &str, file_index: usize) -> Option<TorrentIdentity> {
     (infohash.len() == 40 && infohash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| {
         TorrentIdentity {
             infohash: infohash.to_ascii_lowercase(),
@@ -139,13 +139,13 @@ mod tests {
                 .quarantine_torrent_file(&video, &HASH.to_uppercase(), 1)
         );
         assert!(!store.data.quarantine_torrent_file(&video, HASH, 1));
-        store.data.remove_video(&video);
+        store.data.remove_videos([video.as_path()]);
         store.data.restore_video(&video);
-        store.data.remove_video(&video);
+        store.data.remove_videos([video.as_path()]);
         store.data.restore_videos([video.clone()]);
-        store.data.remove_video(&video);
+        store.data.remove_videos([video.as_path()]);
         store.data.restore_torrent_video(&video, HASH, 1);
-        store.data.remove_video(&video);
+        store.data.remove_videos([video.as_path()]);
         store.data.allow_torrent_restore(&video, HASH, 1);
         store.data.remember(&video, 20.0, 100.0);
         store.save()?;
@@ -189,8 +189,8 @@ mod tests {
         let mut store = Store::load_from(&settings_path);
         store.data.bind_torrent(&old, HASH, 1);
         store.data.bind_torrent(&sibling, HASH, 2);
-        store.data.remove_video(&old);
-        store.data.remove_video(&sibling);
+        store.data.remove_videos([old.as_path()]);
+        store.data.remove_videos([sibling.as_path()]);
         // Automatic completion at either old or unknown destinations stays removed.
         for _ in 0..3 {
             store.data.bind_torrent(&old, HASH, 1);
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(loaded.data.library.len(), 1);
         loaded.data.bind_torrent(&sibling, HASH, 2);
         assert_eq!(loaded.data.library.len(), 1);
-        loaded.data.remove_video(&selected);
+        loaded.data.remove_videos([selected.as_path()]);
         loaded.data.bind_torrent(&selected, HASH, 1);
         loaded
             .data

@@ -310,13 +310,11 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
-    /// The format and whether it is full range (FFmpeg's `yuvj` formats).
-    fn from_raw(raw: c_int) -> Option<(Self, bool)> {
+    /// FFmpeg's full-range YUVJ formats (12 and 13) have the same plane layout.
+    fn from_raw(raw: c_int) -> Option<Self> {
         match raw {
-            0 => Some((Self::Yuv420, false)),
-            4 => Some((Self::Yuv422, false)),
-            12 => Some((Self::Yuv420, true)),
-            13 => Some((Self::Yuv422, true)),
+            0 | 12 => Some(Self::Yuv420),
+            4 | 13 => Some(Self::Yuv422),
             _ => None,
         }
     }
@@ -369,7 +367,6 @@ impl Decoder {
             parameters.decoder,
             AVMEDIA_TYPE_AUDIO,
             &parameters.extradata,
-            1,
             |api, codec_parameters| {
                 // SAFETY: `open` passes live codec parameters, whose fields
                 // are at these offsets in FFmpeg 9.
@@ -394,17 +391,15 @@ impl Decoder {
     /// for a player decoding a few pictures at a time (23% of a core with
     /// two threads and 32% with its own choice, against 19% with one).
     pub fn video(name: &'static str, extradata: &[u8]) -> Result<Self> {
-        Self::open(name, AVMEDIA_TYPE_VIDEO, extradata, 1, |_, _| {})
+        Self::open(name, AVMEDIA_TYPE_VIDEO, extradata, |_, _| {})
     }
 
     /// Opens libavcodec's `name` decoder for `media`, with `extradata`,
-    /// after `fill` sets the codec parameters' other fields. A thread count
-    /// of 0 lets libavcodec choose.
+    /// after fill sets the codec parameters' other fields.
     fn open(
         name: &'static str,
         media: c_int,
         extradata: &[u8],
-        threads: c_int,
         fill: impl FnOnce(&Api, *mut c_void),
     ) -> Result<Self> {
         let api = api()?;
@@ -448,7 +443,7 @@ impl Decoder {
             })();
             (api.parameters_free)(&mut codec_parameters);
             filled?;
-            *field::<c_int>(decoder.context, offset::CONTEXT_THREAD_COUNT) = threads;
+            *field::<c_int>(decoder.context, offset::CONTEXT_THREAD_COUNT) = 1;
             check(
                 (api.open)(decoder.context, codec, std::ptr::null_mut()),
                 "open",
@@ -486,7 +481,7 @@ impl Decoder {
             let raw = *field::<c_int>(frame, offset::FRAME_FORMAT);
             // Full-range (`yuvj`) pictures are shown as video range: rare
             // in broadcasts, and only their contrast differs.
-            let (format, _full_range) = PixelFormat::from_raw(raw)
+            let format = PixelFormat::from_raw(raw)
                 .with_context(|| format!("Unsupported decoded pixel format {raw}"))?;
             ensure!(width > 0 && height > 0, "Decoded an empty picture");
             let flags = *field::<c_int>(frame, offset::FRAME_FLAGS);
@@ -678,14 +673,12 @@ mod tests {
     }
 
     #[test]
-    fn libavcodec_is_looked_for_beside_libmpv_first() {
-        let candidates = candidates();
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| candidate.to_string_lossy().ends_with(library_name()))
-        );
-        assert!(candidates.contains(&OsString::from(library_name())));
+    fn packaged_libavcodec_precedes_the_system_search() {
+        let paths = candidates();
+        let executable = std::env::current_exe().unwrap();
+        let packaged = executable.parent().unwrap().join(library_name());
+        let index = |path: &std::ffi::OsStr| paths.iter().position(|p| p == path).unwrap();
+        assert!(index(packaged.as_os_str()) < index(std::ffi::OsStr::new(library_name())));
     }
 
     /// Compiles a C program against FFmpeg's headers and compares each

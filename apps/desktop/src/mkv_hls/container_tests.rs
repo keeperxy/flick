@@ -791,7 +791,6 @@ fn fixture_folder_remuxes_and_plays() -> Result<()> {
     };
     let folder = tempfile::tempdir()?;
     let tester = super::tests::compile_avplayer_tester(folder.path())?;
-    let _ = ffmpeg_tool("ffprobe");
     let mut entries: Vec<_> = std::fs::read_dir(source)?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| remuxes(path) && !path.extension().is_some_and(|e| e == "mkv"))

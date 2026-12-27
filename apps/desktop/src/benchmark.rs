@@ -247,7 +247,7 @@ struct Source {
 
 fn positive_number(player: &Player, name: &str) -> Option<f64> {
     player
-        .diagnostic_property(name)?
+        .property(name)?
         .parse::<f64>()
         .ok()
         .filter(|n| n.is_finite() && *n > 0.)
@@ -255,7 +255,7 @@ fn positive_number(player: &Player, name: &str) -> Option<f64> {
 
 fn source(player: &Player) -> Source {
     let params = player
-        .diagnostic_property("video-params")
+        .property("video-params")
         .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
         .unwrap_or_default();
     let fps = ["container-fps", "estimated-vf-fps"]
@@ -266,7 +266,7 @@ fn source(player: &Player) -> Source {
         height: params["h"].as_u64(),
         fps: fps.as_ref().map(|(fps, _)| *fps),
         fps_property: fps.map(|(_, name)| name),
-        codec: player.diagnostic_property("video-codec"),
+        codec: player.property("video-codec"),
     }
 }
 
@@ -354,7 +354,7 @@ fn next_tick_delay(late: Duration, interval: Duration) -> (Duration, u64) {
 }
 
 fn drop_count(player: &Player, name: &str) -> Option<u64> {
-    player.diagnostic_property(name)?.parse().ok()
+    player.property(name)?.parse().ok()
 }
 
 pub fn run(options: Options) -> Result<()> {
@@ -467,7 +467,7 @@ pub fn run(options: Options) -> Result<()> {
         hardware_decoder_initial: hardware_decoder,
         flick_hwdec: std::env::var("FLICK_HWDEC").ok(),
         effective_hwdec: std::env::var("FLICK_HWDEC").unwrap_or_else(|_| "auto-copy".into()),
-        mpv_version: player.diagnostic_property("mpv-version"),
+        mpv_version: player.property("mpv-version"),
         flick_audio: std::env::var("FLICK_AUDIO").ok(),
         frame_drop_count: vo_drops,
         decoder_frame_drop_count: decoder_drops,

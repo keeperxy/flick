@@ -149,9 +149,6 @@ pub fn parse(path: &Path, bytes: &[u8]) -> Result<Playlist> {
         }
     }
 
-    if extension.is_none() && first.starts_with('<') {
-        bail!("Unrecognized playlist XML");
-    }
     match extension {
         Some(Format::M3u | Format::M3u8) => parse_m3u(folder, &text),
         Some(Format::Pls) => parse_pls(folder, &text),

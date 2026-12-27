@@ -26,8 +26,6 @@ pub struct Peer {
     pub host: String,
     pub ip: IpAddr,
     pub online: bool,
-    /// What Tailscale reports, e.g. `macOS`.
-    pub os: String,
 }
 
 /// A peer that answered `/v1/hello` on the default port.
@@ -144,8 +142,6 @@ struct Node {
     ips: Option<Vec<String>>,
     #[serde(rename = "Online")]
     online: bool,
-    #[serde(rename = "OS")]
-    os: String,
     #[serde(rename = "AltSharerUserID")]
     sharer: u64,
     /// The peer is on the receiving side of a share.
@@ -190,7 +186,6 @@ fn parse_status(json: &[u8]) -> Result<Vec<Peer>> {
                 host: host_name(&node),
                 ip,
                 online: node.online,
-                os: node.os,
             })
         })
         .collect();
@@ -512,13 +507,7 @@ pub fn wake_ips(ips: &[String]) -> Vec<Ipv4Addr> {
             continue;
         };
         let last = ip.octets()[3];
-        if !ip.is_private()
-            || ip.is_broadcast()
-            || ip.is_multicast()
-            || last == 255
-            || last == 0
-            || kept.contains(&ip)
-        {
+        if !ip.is_private() || last == 255 || last == 0 || kept.contains(&ip) {
             continue;
         }
         kept.push(ip);
@@ -866,13 +855,11 @@ mod tests {
                     host: "media-box".into(),
                     ip: "100.98.27.97".parse().unwrap(),
                     online: false,
-                    os: "linux".into(),
                 },
                 Peer {
                     host: "travel-macbook".into(),
                     ip: "100.109.155.32".parse().unwrap(),
                     online: true,
-                    os: "macOS".into(),
                 },
             ]
         );
@@ -1197,7 +1184,6 @@ mod tests {
             host: host.into(),
             ip: "127.0.0.1".parse().unwrap(),
             online: true,
-            os: "macOS".into(),
         }
     }
 

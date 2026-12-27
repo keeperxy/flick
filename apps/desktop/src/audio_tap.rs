@@ -45,15 +45,15 @@ struct Callbacks {
 }
 
 #[repr(C)]
-struct StreamFormat {
-    sample_rate: f64,
-    format_id: u32,
-    flags: u32,
+pub(crate) struct StreamFormat {
+    pub(crate) sample_rate: f64,
+    pub(crate) format_id: u32,
+    pub(crate) flags: u32,
     bytes_per_packet: u32,
     frames_per_packet: u32,
-    bytes_per_frame: u32,
-    channels_per_frame: u32,
-    bits_per_channel: u32,
+    pub(crate) bytes_per_frame: u32,
+    pub(crate) channels_per_frame: u32,
+    pub(crate) bits_per_channel: u32,
     reserved: u32,
 }
 
@@ -96,7 +96,7 @@ unsafe extern "C" {
 
 #[link(name = "CoreMedia", kind = "framework")]
 unsafe extern "C" {
-    fn CMAudioFormatDescriptionGetStreamBasicDescription(
+    pub(crate) fn CMAudioFormatDescriptionGetStreamBasicDescription(
         description: *const c_void,
     ) -> *const StreamFormat;
 }

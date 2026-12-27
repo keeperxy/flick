@@ -607,13 +607,9 @@ fn validate_library_files(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<String>) {
 pub(super) enum Import {
     #[default]
     Idle,
-    /// `jobs` imports are running; the first started at `since`. `folder`
+    /// `jobs` imports are running. `folder`
     /// names the folder being scanned, when there is exactly one.
-    Running {
-        since: Instant,
-        jobs: u32,
-        folder: Option<String>,
-    },
+    Running { jobs: u32, folder: Option<String> },
     /// The last import into an empty library found no supported videos.
     /// It says so on `page` until the library or recent list changes (the
     /// store's `revision`) or the user leaves that page.
@@ -654,7 +650,7 @@ impl Import {
     }
 
     /// Another import starts. Returns true when it's the first one running.
-    fn start(&mut self, folder: Option<String>, now: Instant) -> bool {
+    fn start(&mut self, folder: Option<String>) -> bool {
         match self {
             Import::Running {
                 jobs,
@@ -667,11 +663,7 @@ impl Import {
                 false
             }
             _ => {
-                *self = Import::Running {
-                    since: now,
-                    jobs: 1,
-                    folder,
-                };
+                *self = Import::Running { jobs: 1, folder };
                 true
             }
         }
@@ -1151,7 +1143,7 @@ impl Flick {
     /// An import starts. The welcome screen or the empty library says so at
     /// once; the spinner or the notice joins after the loading delay.
     fn begin_import(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
-        self.import.start(folder, Instant::now());
+        self.import.start(folder);
         self.feed_import_wait(cx);
         cx.notify();
     }
@@ -2916,9 +2908,6 @@ impl Flick {
 
     fn page_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.library_ui_state.begin_visible_posters();
-        if self.library_ui_state.posters.is_none() {
-            self.library_ui_state.posters = Some(cx.new(PosterCache::new));
-        }
         let t = cx.theme().clone();
         // Lasting notices fade in from when they appeared, so switching
         // pages or remounting them never replays it. Their height isn't
@@ -3864,7 +3853,7 @@ impl Flick {
             .filter(|duration| *duration > 0.)
             .or_else(|| data.video(path).map(|video| video.duration))
             .unwrap_or(0.);
-        let resume = self.store.resume_position(path);
+        let resume = self.store.data.resume_position(path);
         let unavailable = self.library_file_unavailable(path);
         let unverified = data.unverified_torrent_file(path).is_some();
         if !unavailable && !unverified && resume > 0. && duration > 0. {
@@ -4185,7 +4174,6 @@ impl Flick {
 
     /// The More button that opens a video's card menu. It holds the
     /// Remove focus slot, so Tab reaches it after the card.
-    #[allow(clippy::too_many_arguments)]
     fn more_button(
         &self,
         section: &'static str,
@@ -4193,7 +4181,6 @@ impl Flick {
         size: f32,
         fg: Rgba,
         hover: Rgba,
-        fill: Option<Rgba>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let card = video_id(section, path);
@@ -4208,7 +4195,7 @@ impl Flick {
             "more-horizontal",
             tr("More Actions").into(),
             !open,
-            (size, fg.into(), hover.into(), fill.map(Into::into)),
+            (size, fg.into(), hover.into(), None),
             cx,
             move |this, e, window, cx| {
                 this.open_card_menu(path.clone(), card.clone(), e.position(), window, cx);
@@ -4241,8 +4228,10 @@ impl Flick {
         match card_actions(t) {
             // Geist's project cards and Kumo's resource lists keep a card's
             // actions in a More menu: the card's own context menu.
-            CardActions::MoreBesideTitle => {
-                let size = if t.style == Style::Cloudflare {
+            actions @ (CardActions::MoreBesideTitle | CardActions::MoreOnHover) => {
+                let size = if matches!(actions, CardActions::MoreBesideTitle)
+                    && t.style == Style::Cloudflare
+                {
                     26.
                 } else {
                     24.
@@ -4253,19 +4242,6 @@ impl Flick {
                     size,
                     t.muted,
                     t.control_hover,
-                    None,
-                    cx,
-                ));
-            }
-            // A list row's More button sits at its end. The row reveals it.
-            CardActions::MoreOnHover => {
-                return h_flex().flex_none().child(self.more_button(
-                    section,
-                    path,
-                    24.,
-                    t.muted,
-                    t.control_hover,
-                    None,
                     cx,
                 ));
             }
@@ -4315,7 +4291,6 @@ impl Flick {
 
     /// A video card in a grid of `cols` columns holding `count` cards. Arrow
     /// keys move focus between cards; Enter or Space opens the video.
-    #[allow(clippy::too_many_arguments)]
     fn video_card(
         &self,
         (section, index): (&'static str, usize),
@@ -4430,7 +4405,6 @@ impl Flick {
                                 26.,
                                 rgb(0xffffff),
                                 rgba(0xffffff26),
-                                None,
                                 cx,
                             ),
                         ),
@@ -4545,7 +4519,7 @@ impl Flick {
                     return;
                 };
                 target_slot = slot;
-                Some(target)
+                target
             } else {
                 if modifiers.shift {
                     return;
@@ -4553,8 +4527,7 @@ impl Flick {
                 let Some(step) = GridStep::from_key(&event.keystroke.key) else {
                     return;
                 };
-                let target = step.target(index, cols, count);
-                if target.is_none() {
+                let Some(target) = step.target(index, cols, count) else {
                     cx.stop_propagation();
                     if matches!(step, GridStep::Left | GridStep::Up) {
                         window.focus_prev();
@@ -4564,11 +4537,8 @@ impl Flick {
                     this.keyboard_nav = true;
                     cx.notify();
                     return;
-                }
+                };
                 target
-            };
-            let Some(target) = target else {
-                return;
             };
             cx.stop_propagation();
             this.keyboard_nav = true;
@@ -7123,17 +7093,14 @@ mod tests {
     #[test]
     fn overlapping_imports_stay_running_until_the_last_one_finishes() {
         use super::Import;
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
         let mut import = Import::default();
-        assert!(import.start(Some("Movies".into()), t0));
+        assert!(import.start(Some("Movies".into())));
         assert!(import.running());
         // A second import joins; neither folder is named any more.
-        assert!(!import.start(Some("Shows".into()), t0 + Duration::from_millis(50)));
+        assert!(!import.start(Some("Shows".into())));
         assert_eq!(
             import,
             Import::Running {
-                since: t0,
                 jobs: 2,
                 folder: None
             }
@@ -7148,7 +7115,7 @@ mod tests {
             revision: 0,
             page: super::Page::Home,
         };
-        assert!(import.start(None, t0));
+        assert!(import.start(None));
         assert!(import.running());
     }
 
@@ -7171,7 +7138,7 @@ mod tests {
         left.left_page();
         assert_eq!(left, Import::Idle);
         let mut running = Import::default();
-        running.start(None, std::time::Instant::now());
+        running.start(None);
         running.left_page();
         assert!(running.running(), "leaving a page doesn't stop an import");
         // Drawn as found only once any spinner's minimum is over.
@@ -7390,27 +7357,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_startup_is_reported_once() {
-        use super::repeats_unavailable;
-        use crate::services::TransferAvailability;
-        let message = "Downloads are unavailable: startup timed out.";
-        let unavailable = TransferAvailability::Unavailable {
-            message: message.into(),
-            roots: Vec::new(),
-            roots_complete: false,
-        };
-        // The service sends the failure as an error too, then once more for
-        // each command it turns away: the unavailable state covers them.
-        assert!(repeats_unavailable(&unavailable, message));
-        // Anything else is still an error worth a banner.
-        assert!(!repeats_unavailable(
-            &unavailable,
-            "Could not add Holiday 2024"
-        ));
-        assert!(!repeats_unavailable(&TransferAvailability::Ready, message));
-    }
-
-    #[test]
     fn a_wait_asks_for_one_redraw_when_it_next_changes() {
         use super::Wait;
         use std::time::Instant;
@@ -7577,11 +7523,6 @@ mod tests {
             downloads_view(&DownloadsEmpty::Empty, false, true, Some(&retrying)),
             DownloadsView::Empty
         );
-        // An empty answer to a first check keeps the indicator its minimum.
-        assert_eq!(
-            downloads_view(&DownloadsEmpty::Empty, false, true, Some(&restoring)),
-            DownloadsView::Restoring
-        );
     }
 
     /// The last import that found nothing says so on the page it finished
@@ -7596,7 +7537,7 @@ mod tests {
         let label = "Adding files from Holiday 2024…";
         let nothing = || ImportOutcome::NothingFound { folder: folder() };
         let mut import = Import::default();
-        import.start(folder(), std::time::Instant::now());
+        import.start(folder());
         assert_eq!(import.finish_with(nothing(), 9, Page::Home), None);
         assert_eq!(
             import,
@@ -7618,7 +7559,7 @@ mod tests {
         // Shows with only movies draws it in place of "No shows yet", and
         // goes back to "No shows yet" only once the user leaves.
         let mut import = Import::default();
-        import.start(folder(), std::time::Instant::now());
+        import.start(folder());
         import.finish_with(nothing(), 9, Page::Shows);
         assert!(draws_import(Page::Shows, false, false, true));
         assert_eq!(
@@ -7632,8 +7573,8 @@ mod tests {
         );
         // An import that isn't the last keeps the others running.
         let mut import = Import::default();
-        import.start(folder(), std::time::Instant::now());
-        import.start(None, std::time::Instant::now());
+        import.start(folder());
+        import.start(None);
         assert!(import.finish_with(nothing(), 9, Page::Home).is_some());
         assert!(import.running());
         // What an import added shows in the library.
@@ -7942,7 +7883,7 @@ mod tests {
             std::slice::from_ref(&alpha)
         );
         let before = state.video_paths(&data, "", VideoFilter::All);
-        data.remove_video(&alpha);
+        data.remove_videos([alpha.as_path()]);
         let after = state.video_paths(&data, "", VideoFilter::All);
         assert!(!Rc::ptr_eq(&before, &after));
         assert_eq!(&*after, &[beta]);

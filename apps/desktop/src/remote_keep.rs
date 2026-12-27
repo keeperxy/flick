@@ -1247,43 +1247,11 @@ mod tests {
             KeepEvent::Cancelled { .. }
         ));
         assert!(!part(dir.path(), "v2").exists());
+        assert!(!folder(dir.path()).join("Holiday.mkv").exists());
         assert_eq!(
             std::fs::read(part(dir.path(), "v1")).unwrap(),
             fixture()[..400_000]
         );
-    }
-
-    #[test]
-    fn cancel_removes_the_part_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let behaviour = Arc::new(Behaviour::default());
-        behaviour.slow.store(true, Ordering::SeqCst);
-        let url = server(fixture(), behaviour);
-        let mut state = KeepState::default();
-        state.keep(request(&url, dir.path(), "v1"));
-        let part = part(dir.path(), "v1");
-        let started = Instant::now();
-        while !(state
-            .in_progress()
-            .first()
-            .is_some_and(|p| p.downloaded > 0)
-            || part.exists())
-        {
-            assert!(started.elapsed() < Duration::from_secs(10), "timed out");
-            state.drain();
-            thread::sleep(Duration::from_millis(10));
-        }
-        state.cancel("s1", "v1");
-        let mut seen = Vec::new();
-        assert_eq!(
-            finish(&mut state, "v1", &mut seen),
-            KeepEvent::Cancelled {
-                server_id: "s1".into(),
-                video_id: "v1".into(),
-            }
-        );
-        assert!(!part.exists());
-        assert!(!folder(dir.path()).join("Holiday.mkv").exists());
     }
 
     #[test]

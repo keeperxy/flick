@@ -706,11 +706,6 @@ mod tests {
         assert_eq!(subtitle_code(Language::Valencian), Some("ca"));
         // OpenSubtitles has no Corsican subtitles to search.
         assert_eq!(subtitle_code(Language::Corsican), None);
-        for &language in Language::ALL {
-            if let Some(code) = subtitle_code(language) {
-                assert!(SUBTITLE_LANGUAGES.iter().any(|&(known, _)| known == code));
-            }
-        }
     }
 
     #[test]

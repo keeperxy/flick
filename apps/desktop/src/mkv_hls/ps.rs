@@ -20,7 +20,6 @@ use super::packets::{
     AudioFormat, AudioStream, Demux, Description, Read, Stamp, Unit, VideoCodec, VideoStream,
 };
 use super::ts::{self, CLOCK, Clock, NS, Timing, pes_header, ticks_ns};
-use crate::ffmpeg_rt::Parameters;
 use crate::playback::Track;
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::File;
@@ -458,7 +457,7 @@ impl Scan {
             };
             let decoder = match framing {
                 Some(_) => ts::audio_decoder(framing, codec, first.as_deref(), &scan.first),
-                None => lpcm_decoder(&scan.first),
+                None => None,
             };
             let format = match (framing, first) {
                 (Some(framing), Some(first)) => AudioFormat::Frames {
@@ -538,32 +537,6 @@ impl Scan {
             },
         ))
     }
-}
-
-/// libavcodec's `pcm_dvd` decoder for DVD LPCM, from the header after a
-/// substream's first access unit pointer: quantization, rate, channels.
-fn lpcm_decoder(data: &[u8]) -> Option<Parameters> {
-    let header = data.get(..3)?;
-    let bits = match header[1] >> 6 {
-        0 => 16,
-        1 => 20,
-        2 => 24,
-        _ => return None,
-    };
-    let rate = match (header[1] >> 4) & 3 {
-        0 => 48_000,
-        1 => 96_000,
-        2 => 44_100,
-        _ => 32_000,
-    };
-    Some(Parameters {
-        decoder: "pcm_dvd",
-        rate,
-        channels: u16::from(header[1] & 7) + 1,
-        bits,
-        block_align: 0,
-        extradata: Vec::new(),
-    })
 }
 
 struct Cut {
@@ -778,16 +751,6 @@ mod tests {
         let lpcm = private(0xa0, 0, &[0x00, 0x01, 0x80, 0xff, 0xfe]);
         let parsed = pes(&lpcm).unwrap();
         assert_eq!(parsed.payload, [0x00, 0x01, 0x80, 0xff, 0xfe]);
-        // 16-bit, 48 kHz, stereo.
-        let decoder = lpcm_decoder(parsed.payload).unwrap();
-        assert_eq!(
-            (decoder.bits, decoder.rate, decoder.channels),
-            (16, 48_000, 2)
-        );
-        assert_eq!(
-            lpcm_decoder(&[0, 0x51, 0]).map(|d| (d.bits, d.rate, d.channels)),
-            Some((20, 96_000, 2))
-        );
     }
 
     /// Two GOPs of 25 fps video in 2 KB-like packets with times on the I

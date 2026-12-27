@@ -353,7 +353,6 @@ impl Flick {
         use cast::Control as C;
         let command = match args {
             ["cycle", "pause"] => C::Pause(!self.snapshot.paused),
-            ["cycle", "mute"] => C::Mute(!self.snapshot.muted),
             ["seek", value, _] => match value.parse::<f64>() {
                 Ok(time) => C::Seek(time),
                 Err(_) => return false,

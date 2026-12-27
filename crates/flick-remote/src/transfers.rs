@@ -860,11 +860,9 @@ pub fn lives_under(files: &[FileProgress], folder: &Path) -> bool {
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
     !files.is_empty()
         && files.iter().all(|file| {
-            file.path.starts_with(&folder)
-                && file
-                    .path
-                    .strip_prefix(&folder)
-                    .is_ok_and(|rest| rest.components().all(|c| matches!(c, Component::Normal(_))))
+            file.path
+                .strip_prefix(&folder)
+                .is_ok_and(|rest| rest.components().all(|c| matches!(c, Component::Normal(_))))
         })
 }
 

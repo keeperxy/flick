@@ -20,7 +20,7 @@ mod persistence;
 pub mod remote;
 #[path = "store/torrent_integrity.rs"]
 mod torrent_integrity;
-pub use persistence::{SaveBarrier, SaveStatus};
+pub use persistence::SaveBarrier;
 pub use torrent_integrity::UnverifiedTorrentFile;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -505,6 +505,12 @@ impl Settings {
             finished,
         };
         file.sanitize();
+        self.record_torrent(path, file.position, file.duration, file.finished);
+        self.recent.insert(0, file);
+        self.invalidate_history();
+    }
+
+    fn record_torrent(&mut self, path: &Path, position: f64, duration: f64, finished: bool) {
         if let Some(identity) = self
             .library
             .iter()
@@ -517,21 +523,19 @@ impl Settings {
                 TorrentResume {
                     identity,
                     path: path.to_owned(),
-                    position: file.position,
-                    duration: file.duration,
-                    finished: file.finished,
+                    position,
+                    duration,
+                    finished,
                 },
             );
         }
-        self.recent.insert(0, file);
-        self.invalidate_history();
     }
 
     /// Bind verified media without discarding path-based history or old paths.
     pub fn bind_torrent(&mut self, path: &Path, infohash: &str, file_index: usize) {
-        if infohash.len() != 40 || !infohash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let Some(identity) = torrent_integrity::identity(infohash, file_index) else {
             return;
-        }
+        };
         if path.as_os_str().is_empty()
             || self.is_removed(path)
             || self.is_torrent_removed(infohash, file_index)
@@ -539,10 +543,6 @@ impl Settings {
             return;
         }
         self.add_video(path);
-        let identity = TorrentIdentity {
-            infohash: infohash.to_ascii_lowercase(),
-            file_index,
-        };
         if let Some(video) = self.library.iter_mut().find(|v| v.path == path) {
             video.torrent = Some(identity.clone());
         }
@@ -603,50 +603,15 @@ impl Settings {
         }
         self.invalidate_history();
         self.add_video(path);
-        if let Some(identity) = self
-            .library
-            .iter()
-            .find(|v| v.path == path)
-            .and_then(|v| v.torrent.clone())
-        {
-            self.torrent_history.retain(|h| h.identity != identity);
-            self.torrent_history.insert(
-                0,
-                TorrentResume {
-                    identity,
-                    path: path.to_owned(),
-                    position: duration,
-                    duration,
-                    finished: true,
-                },
-            );
-        }
+        self.record_torrent(path, duration, duration, true);
         self.invalidate_history();
     }
 
     /// Forgets the video's history and saved position. It stays in the library.
     pub fn mark_unwatched(&mut self, path: &Path) {
         self.recent.retain(|file| file.path != path);
-        if let Some(identity) = self
-            .library
-            .iter()
-            .find(|v| v.path == path)
-            .and_then(|v| v.torrent.clone())
-        {
-            self.torrent_history.retain(|h| h.identity != identity);
-            // Keep a zero-position identity record so older path history cannot
-            // resurrect resume for a different copy of the same torrent file.
-            self.torrent_history.insert(
-                0,
-                TorrentResume {
-                    identity,
-                    path: path.to_owned(),
-                    position: 0.0,
-                    duration: 0.0,
-                    finished: false,
-                },
-            );
-        }
+        // Prevent older path history from restoring a resume point on another copy.
+        self.record_torrent(path, 0.0, 0.0, false);
         self.invalidate_history();
     }
 
@@ -724,27 +689,6 @@ impl Settings {
             position,
             duration,
             finished: finished || reached_end(position, duration),
-            updated: unix_now(),
-            server_revision,
-        });
-    }
-
-    /// Records a remote video as finished, keeping its saved duration.
-    #[cfg_attr(not(test), allow(dead_code))] // For the remote library's Mark Watched.
-    pub fn mark_remote_finished(&mut self, server: &str, video: &str, title: &str) {
-        if server.is_empty() || video.is_empty() {
-            return;
-        }
-        let saved = self.remote_progress(server, video);
-        let duration = saved.map_or(0.0, |p| p.duration);
-        let server_revision = saved.map_or(0, |p| p.server_revision);
-        self.put_remote_progress(remote::RemoteProgress {
-            server: server.to_owned(),
-            video: video.to_owned(),
-            title: title.to_owned(),
-            position: duration,
-            duration,
-            finished: true,
             updated: unix_now(),
             server_revision,
         });
@@ -851,14 +795,6 @@ impl Settings {
         })
     }
 
-    /// Remove all known copies of a torrent identity coherently, or one local path.
-    /// Markers survive saves/restarts and block late history and completion updates.
-    /// This never accesses or deletes a media file.
-    #[cfg_attr(not(test), allow(dead_code))] // Single-path compatibility API used by diagnostics.
-    pub fn remove_video(&mut self, path: &Path) -> bool {
-        self.remove_videos(std::iter::once(path))
-    }
-
     /// Library videos stored in `folder` or any folder below it, in library
     /// order. Matching is by whole path components, so `/a/Show` does not
     /// match `/a/Show 2`. Folder imports store canonical paths, so callers
@@ -876,6 +812,8 @@ impl Settings {
     }
 
     /// Remove a filesystem batch with one membership/index invalidation.
+    /// Markers survive restarts and block late history and completion updates.
+    /// This never accesses or deletes a media file.
     pub fn remove_videos<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) -> bool {
         use std::collections::{HashMap, HashSet};
         let requested: HashSet<PathBuf> = paths
@@ -963,25 +901,7 @@ impl Settings {
         if path.as_os_str().is_empty() {
             return;
         }
-        self.transient.remove(path);
-        let identity = self
-            .removed_videos
-            .iter()
-            .find(|v| v.path == path)
-            .and_then(|v| v.torrent.clone());
-        self.removed_videos.retain(|v| v.path != path);
-        if let Some(identity) = &identity {
-            for marker in &mut self.removed_videos {
-                if marker.torrent.as_ref() == Some(identity) {
-                    marker.block_torrent = false;
-                }
-            }
-        }
-        self.invalidate();
-        self.add_video(path);
-        if let Some(identity) = identity {
-            self.bind_torrent(path, &identity.infohash, identity.file_index);
-        }
+        self.restore_videos([path.to_owned()]);
     }
 
     pub fn restore_videos(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -1019,15 +939,11 @@ impl Settings {
 
     /// Explicitly open a different copy of a removed torrent file.
     pub fn restore_torrent_video(&mut self, path: &Path, infohash: &str, file_index: usize) {
-        if path.as_os_str().is_empty()
-            || infohash.len() != 40
-            || !infohash.bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        if path.as_os_str().is_empty() {
             return;
         }
-        let identity = TorrentIdentity {
-            infohash: infohash.to_ascii_lowercase(),
-            file_index,
+        let Some(identity) = torrent_integrity::identity(infohash, file_index) else {
+            return;
         };
         for marker in &mut self.removed_videos {
             if marker.torrent.as_ref() == Some(&identity) {
@@ -1044,7 +960,7 @@ impl Settings {
         self.migrate_library_folders();
         self.sanitize_torrent_quarantine();
         let valid_identity = |identity: &mut TorrentIdentity| {
-            identity.infohash = identity.infohash.to_ascii_lowercase();
+            identity.infohash.make_ascii_lowercase();
             identity.infohash.len() == 40
                 && identity.infohash.bytes().all(|b| b.is_ascii_hexdigit())
         };
@@ -1078,7 +994,7 @@ impl Settings {
             }
         }
         for saved in &mut self.torrent_history {
-            saved.identity.infohash = saved.identity.infohash.to_ascii_lowercase();
+            saved.identity.infohash.make_ascii_lowercase();
             if removed_torrents.contains(&saved.identity) {
                 removed_paths.insert(saved.path.clone());
             }
@@ -1109,16 +1025,10 @@ impl Settings {
         }
         let mut identities = std::collections::HashSet::new();
         self.torrent_history.retain_mut(|saved| {
-            saved.identity.infohash = saved.identity.infohash.to_ascii_lowercase();
             saved.duration = non_negative_finite(saved.duration);
             saved.position = non_negative_finite(saved.position).min(saved.duration);
             saved.finished |= reached_end(saved.position, saved.duration);
-            saved.identity.infohash.len() == 40
-                && saved
-                    .identity
-                    .infohash
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit())
+            valid_identity(&mut saved.identity)
                 && !removed_paths.contains(&saved.path)
                 && !removed_torrents.contains(&saved.identity)
                 && identities.insert((saved.identity.infohash.clone(), saved.identity.file_index))
@@ -1174,14 +1084,6 @@ impl Settings {
         }
         for video in &mut self.library {
             video.duration = non_negative_finite(video.duration);
-            if let Some(identity) = &mut video.torrent {
-                identity.infohash = identity.infohash.to_ascii_lowercase();
-                if identity.infohash.len() != 40
-                    || !identity.infohash.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    video.torrent = None;
-                }
-            }
         }
         self.invalidate();
     }
@@ -1347,19 +1249,6 @@ impl Store {
 
     pub fn take_save_error(&self) -> Option<String> {
         self.writer.take_error()
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))] // Synchronous validation/diagnostic API.
-    pub fn save_status(&self) -> SaveStatus {
-        self.writer.status()
-    }
-
-    pub fn remember(&mut self, path: &Path, position: f64, duration: f64) {
-        self.data.remember(path, position, duration);
-    }
-
-    pub fn resume_position(&self, path: &Path) -> f64 {
-        self.data.resume_position(path)
     }
 }
 
@@ -1661,7 +1550,7 @@ mod tests {
                 "Show.S01E01.mkv".into()
             ]
         );
-        settings.remove_video(Path::new("Show.S01E03.mkv"));
+        settings.remove_videos([Path::new("Show.S01E03.mkv")]);
         assert_eq!(settings.shows()[0].episodes.len(), 3);
         assert_eq!(
             settings.adjacent_episode(Path::new("show.S01E02.720p.mkv"), 1),
@@ -1675,11 +1564,11 @@ mod tests {
         let path = directory.path().join("settings.json");
         let video = Path::new("removed.mkv");
         let mut store = Store::load_from(&path);
-        store.remember(video, 32.0, 200.0);
+        store.data.remember(video, 32.0, 200.0);
         store.data.sorted_library(Sort::Title);
-        assert!(store.data.remove_video(video));
-        assert!(!store.data.remove_video(video));
-        store.remember(video, 60.0, 200.0);
+        assert!(store.data.remove_videos([video]));
+        assert!(!store.data.remove_videos([video]));
+        store.data.remember(video, 60.0, 200.0);
         store.data.add_video(video);
         store.data.add_videos([video.to_owned()]);
         store.data.mark_watched(video);
@@ -1701,12 +1590,14 @@ mod tests {
         assert!(loaded.data.library.is_empty());
         assert!(loaded.data.recent.is_empty());
         loaded.data.restore_video(video);
-        loaded.remember(video, 70.0, 200.0);
+        loaded.data.remember(video, 70.0, 200.0);
         assert!(!loaded.data.is_removed(video));
-        assert_eq!(loaded.resume_position(video), 70.0);
+        assert_eq!(loaded.data.resume_position(video), 70.0);
         loaded.save().unwrap();
         assert_eq!(
-            Store::load_from(directory.path().join("settings.json")).resume_position(video),
+            Store::load_from(directory.path().join("settings.json"))
+                .data
+                .resume_position(video),
             70.0
         );
     }
@@ -1722,7 +1613,7 @@ mod tests {
         settings.bind_torrent(second, hash, 2);
         settings.remember(first, 40.0, 200.0);
         assert_eq!(settings.resume_position(second), 40.0);
-        settings.remove_video(first);
+        settings.remove_videos([first]);
         assert!(settings.library.is_empty());
         assert!(settings.torrent_history.is_empty());
         assert!(settings.is_removed(second));
@@ -1771,7 +1662,7 @@ mod tests {
         let mut store = Store::load_from(&path);
         store.data.bind_torrent(Path::new("second.mkv"), hash, 2);
         store.data.bind_torrent(Path::new("third.mkv"), hash, 2);
-        store.data.remove_video(Path::new("second.mkv"));
+        store.data.remove_videos([Path::new("second.mkv")]);
         store
             .data
             .restore_videos(["first.mkv", "second.mkv", "last.mkv"].map(PathBuf::from));
@@ -1788,13 +1679,13 @@ mod tests {
                 Path::new("last.mkv")
             ]
         );
-        store.remember(Path::new("second.mkv"), 50.0, 200.0);
+        store.data.remember(Path::new("second.mkv"), 50.0, 200.0);
         store.save().unwrap();
         let mut loaded = Store::load_from(path);
         assert!(loaded.data.is_removed(Path::new("third.mkv")));
         assert!(!loaded.data.is_torrent_removed(hash, 2));
         loaded.data.restore_video(Path::new("third.mkv"));
-        assert_eq!(loaded.resume_position(Path::new("third.mkv")), 50.0);
+        assert_eq!(loaded.data.resume_position(Path::new("third.mkv")), 50.0);
     }
 
     #[test]
@@ -1869,12 +1760,12 @@ mod tests {
         let generation = store.queue_save().unwrap();
         store.flush().unwrap();
         assert_eq!(Store::load_from(&path).data.volume, 33.0);
-        assert_eq!(store.save_status().completed_generation, generation);
-        let writes = store.save_status().writes;
+        assert_eq!(store.writer.status().completed_generation, generation);
+        let writes = store.writer.status().writes;
         store.queue_save().unwrap();
         store.flush().unwrap();
-        assert_eq!(store.save_status().writes, writes);
-        assert_eq!(store.save_status().unchanged, 1);
+        assert_eq!(store.writer.status().writes, writes);
+        assert_eq!(store.writer.status().unchanged, 1);
         store.data.volume = 55.0;
         store.queue_save().unwrap();
         store.shutdown().unwrap();
@@ -1927,19 +1818,19 @@ mod tests {
         let original = Path::new("old/download/movie.mkv");
         let moved = Path::new("new/download/movie.mkv");
         // Bind an already-watched local path without destructive migration.
-        store.remember(original, 32.0, 200.0);
+        store.data.remember(original, 32.0, 200.0);
         store.data.bind_torrent(original, hash, 2);
-        store.remember(Path::new("local.mp4"), 24.0, 100.0);
+        store.data.remember(Path::new("local.mp4"), 24.0, 100.0);
         store
             .data
             .bind_torrent(moved, &hash.to_ascii_uppercase(), 2);
-        assert_eq!(store.resume_position(moved), 32.0);
-        store.remember(moved, 75.0, 200.0);
+        assert_eq!(store.data.resume_position(moved), 32.0);
+        store.data.remember(moved, 75.0, 200.0);
         store.save().unwrap();
         let mut loaded = Store::load_from(&settings_path);
-        assert_eq!(loaded.resume_position(moved), 75.0);
-        assert_eq!(loaded.resume_position(original), 75.0);
-        assert_eq!(loaded.resume_position(Path::new("local.mp4")), 24.0);
+        assert_eq!(loaded.data.resume_position(moved), 75.0);
+        assert_eq!(loaded.data.resume_position(original), 75.0);
+        assert_eq!(loaded.data.resume_position(Path::new("local.mp4")), 24.0);
         assert!(
             loaded
                 .data
@@ -1953,20 +1844,25 @@ mod tests {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             2,
         );
-        assert_eq!(loaded.resume_position(Path::new("another.mkv")), 0.0);
-        assert_eq!(loaded.resume_position(Path::new("other-hash.mkv")), 0.0);
+        assert_eq!(loaded.data.resume_position(Path::new("another.mkv")), 0.0);
+        assert_eq!(
+            loaded.data.resume_position(Path::new("other-hash.mkv")),
+            0.0
+        );
         // Watched state follows the torrent too, whichever path played it.
         assert!(!loaded.data.watched(original));
         loaded.data.mark_watched(moved);
-        assert_eq!(loaded.resume_position(original), 0.0);
+        assert_eq!(loaded.data.resume_position(original), 0.0);
         assert!(loaded.data.watched(original));
         loaded.data.remember(moved, 60.0, 200.0);
         loaded.data.mark_unwatched(moved);
-        assert_eq!(loaded.resume_position(original), 0.0);
+        assert_eq!(loaded.data.resume_position(original), 0.0);
         assert!(!loaded.data.watched(original));
         loaded.save().unwrap();
         assert_eq!(
-            Store::load_from(settings_path).resume_position(original),
+            Store::load_from(settings_path)
+                .data
+                .resume_position(original),
             0.0
         );
     }
@@ -1992,7 +1888,7 @@ mod tests {
         assert_eq!(loaded.data.transfers.seed_completed, Some(false));
         assert_eq!(loaded.data.transfers.download_bps, 1_048_576);
         assert_eq!(loaded.data.transfers.upload_bps, 262_144);
-        assert_eq!(loaded.resume_position(Path::new("old.mp4")), 30.0);
+        assert_eq!(loaded.data.resume_position(Path::new("old.mp4")), 30.0);
         assert_eq!(loaded.data.volume, 42.0);
     }
 
@@ -2004,7 +1900,7 @@ mod tests {
         assert_eq!(store.data.volume, 80.0);
         assert_eq!(store.data.speed, 1.0);
         assert!(!store.data.muted);
-        store.remember(Path::new("video.mkv"), 24.0, 120.0);
+        store.data.remember(Path::new("video.mkv"), 24.0, 120.0);
         store.save().unwrap();
         store.data.volume = 42.0;
         store.data.muted = true;
@@ -2015,7 +1911,7 @@ mod tests {
         assert_eq!(loaded.data.volume, 42.0);
         assert!(loaded.data.muted);
         assert_eq!(loaded.data.speed, 1.5);
-        assert_eq!(loaded.resume_position(Path::new("video.mkv")), 24.0);
+        assert_eq!(loaded.data.resume_position(Path::new("video.mkv")), 24.0);
         assert_eq!(loaded.data.recent[0].title, "video.mkv");
     }
 
@@ -2141,7 +2037,7 @@ mod tests {
         let loaded = Store::load_from(path);
         assert_eq!(loaded.data.library.len(), 2);
         assert_eq!(loaded.data.recent.len(), 1);
-        assert_eq!(loaded.resume_position(Path::new("old.mp4")), 42.);
+        assert_eq!(loaded.data.resume_position(Path::new("old.mp4")), 42.);
     }
 
     #[test]
@@ -2576,22 +2472,13 @@ mod tests {
         assert!(saved.finished);
         assert_eq!(settings.remote_resume_position("mini", "abc"), 20.0);
 
-        settings.remember_remote("mini", "def", "Show", 30.0, 200.0);
-        settings.mark_remote_finished("mini", "def", "Show");
-        let saved = settings.remote_progress("mini", "def").unwrap();
-        assert!(saved.finished);
-        assert_eq!((saved.position, saved.duration), (200.0, 200.0));
-        assert_eq!(settings.remote_resume_position("mini", "def"), 0.0);
-        settings.mark_remote_finished("mini", "new", "Unseen");
-        assert!(settings.remote_progress("mini", "new").unwrap().finished);
-
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
         let mut store = Store::load_from(&path);
         store.data = settings;
         store.save().unwrap();
         let loaded = Store::load_from(&path);
-        assert_eq!(loaded.data.remote.progress.len(), 3);
+        assert_eq!(loaded.data.remote.progress.len(), 1);
         assert!(loaded.data.remote_progress("mini", "abc").unwrap().finished);
         assert_eq!(loaded.data.remote_resume_position("mini", "abc"), 20.0);
     }

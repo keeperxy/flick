@@ -777,14 +777,6 @@ pub fn sample(codec: Codec, sets: &ParameterSets, data: &[u8], annexb: bool) -> 
     Ok(out)
 }
 
-/// Whether an H.264 slice codes one field rather than a frame, under an
-/// SPS with these picture order fields. MP4 keeps a frame's two fields in
-/// one sample, where transport streams can carry each in its own packet.
-#[cfg(test)]
-pub fn h264_field(order: &Order, slice: &[u8]) -> Result<bool> {
-    Ok(h264_slice_field(order, slice)?.is_some())
-}
-
 /// For an H.264 slice that codes one field: whether it is the bottom field,
 /// and its `frame_num`, which both fields of a frame share.
 pub fn h264_slice_field(order: &Order, slice: &[u8]) -> Result<Option<(bool, u32)>> {
@@ -1291,10 +1283,13 @@ pub(super) mod tests {
             w.ue(0).ue(5).ue(0).u(4, 3).u(1, field).u(8, 0xaa);
             [&[0x41][..], &w.finish()].concat()
         };
-        assert!(!h264_field(&order, &slice(1)).unwrap(), "progressive SPS");
+        assert!(
+            h264_slice_field(&order, &slice(1)).unwrap().is_none(),
+            "progressive SPS"
+        );
         order.frame_mbs_only = false;
-        assert!(h264_field(&order, &slice(1)).unwrap());
-        assert!(!h264_field(&order, &slice(0)).unwrap());
+        assert!(h264_slice_field(&order, &slice(1)).unwrap().is_some());
+        assert!(h264_slice_field(&order, &slice(0)).unwrap().is_none());
     }
 
     #[test]

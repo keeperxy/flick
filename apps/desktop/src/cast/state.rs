@@ -139,7 +139,6 @@ fn handoff(state: &SessionState, playback: Option<Playback>) -> Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cast::SessionEvent;
 
     fn playback(position: f64, paused: bool) -> Playback {
         Playback {

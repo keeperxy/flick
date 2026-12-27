@@ -334,7 +334,6 @@ impl Flv {
         let duration = (end - base) * MS + frame_ns;
         let mut cut_tags = Vec::new();
         let mut times = Vec::new();
-        let mut file = file;
         for &index in &video_tags {
             let tag = tags[index];
             if !tag.key {

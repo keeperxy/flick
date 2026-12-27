@@ -432,15 +432,12 @@ impl Puzzle {
                 state ^= state << 17;
                 order.swap(index, (state % (index as u64 + 1)) as usize);
             }
-            if !order
-                .iter()
-                .enumerate()
-                .all(|(index, tile)| index == *tile as usize)
-            {
-                return Self {
-                    order,
-                    selected: None,
-                };
+            let puzzle = Self {
+                order,
+                selected: None,
+            };
+            if !puzzle.solved() {
+                return puzzle;
             }
         }
     }

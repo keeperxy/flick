@@ -1,6 +1,7 @@
 //! Read uncompressed tx3g samples from a local asset on a subtitle worker.
 
-use crate::av_engine::mac::{CMTime, file_url, rust_string, seconds, subtype, tracks};
+use crate::av_deinterlace::CMTime;
+use crate::av_engine::mac::{file_url, rust_string, seconds, subtype, tracks};
 use crate::subtitles::{Caption, Cue, decode};
 use anyhow::{Context, Result, ensure};
 use objc2::encode::{Encoding, RefEncode};

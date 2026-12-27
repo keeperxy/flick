@@ -390,7 +390,7 @@ pub mod playback {
         pub fn dropped_frames(&self) -> Option<u64> {
             Some(0)
         }
-        pub fn diagnostic_property(&self, name: &str) -> Option<String> {
+        pub fn property(&self, name: &str) -> Option<String> {
             match name {
                 "estimated-vf-fps" => self
                     .control
