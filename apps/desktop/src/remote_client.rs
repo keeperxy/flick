@@ -3498,7 +3498,7 @@ pub(crate) mod tests {
     use flick_remote::protocol::Video;
     use std::{
         io::{BufRead, BufReader, Write},
-        net::TcpListener,
+        net::{TcpListener, TcpStream},
         time::Instant,
     };
 
@@ -3746,12 +3746,14 @@ pub(crate) mod tests {
         (data, state, settings, id)
     }
 
-    /// Keep the port bound without listening so another test cannot claim it.
-    pub(crate) fn closed_port() -> (tokio::net::TcpSocket, u16) {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let port = socket.local_addr().unwrap().port();
-        (socket, port)
+    /// An established client's port stays reserved and refuses new connections.
+    /// On macOS a socket that is only bound can silently drop connection attempts.
+    pub(crate) fn closed_port() -> ((TcpListener, TcpStream, TcpStream), u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let port = client.local_addr().unwrap().port();
+        ((listener, client, peer), port)
     }
 
     /// A loopback stand-in for a Flick server: one request per connection.

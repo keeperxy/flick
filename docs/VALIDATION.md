@@ -27,6 +27,20 @@ On Tenderli (Linux, Rust 1.100.1), each run used `FLICK_AUDIO=null CARGO_BUILD_J
 - On Mac2D2 the downloader cancellation test timed out even though the descendant PID was gone and a direct FIFO read returned EOF. The fixture now performs the read on Tokio's blocking pool with the same deadline. It passed 20 consecutive runs each on Linux and macOS. Temporarily signalling only the parent failed the test on both systems. The mutation was reverted.
 - For source hash `1132238e78730039b7dbf143aaa4f56e7f35c2f2`, the Linux gate passed again (1,019 passed, 60 ignored, 75.28 s including recompilation, one-minute load 1.50). On Mac2D2 with `FLICK_AUDIO=null`, the fetch, remote and core crates passed together. With `--features gpui/runtime_shaders`, workspace Clippy (`--all-targets --no-deps -- -D warnings`) and `cargo test --locked --all-targets --no-fail-fast` passed (1,019 passed, 73 ignored).
 
+#### Offline port fixture
+
+[Hosted macOS](https://github.com/keeperxy/flick/actions/runs/52129076138/job/161191657246) timed out in three tests at `d5237de`. On Mac2D2, a bound socket without a listener caused repeated connection timeouts. Holding an established loopback connection reserves its client port and lets new connections fail immediately. All seven tests using the helper retain the guard.
+
+Libtest seconds per test, one Mac2D2 baseline run per test in parallel, then 20 individual runs each per platform (all passed). The 10 s deadline applies to each wait.
+
+| Test | macOS before | macOS median (range) | Linux median (range) |
+| --- | ---: | ---: | ---: |
+| Offline detection | 7.88 | 0.03 (0.02–0.04) | 0.04 (all) |
+| Resolve on sleeping machine | 15.74 | 0.04 (0.04–0.05) | 0.05 (all) |
+| Queue order after wake | 55.11 | 0.22 (0.21–0.23) | 0.18 (0.17–0.18) |
+
+The other 15 affected tests passed individually on both platforms. The slowest was `output_is_read_through_a_bound` (0.32 s macOS, 0.31 s Linux). With null audio and runtime shaders, Mac2D2 passed the full desktop binary (700 passed, 69 ignored, 7.34 s). On Tenderli, `FLICK_AUDIO=null CARGO_BUILD_JOBS=10 scripts/validate-merge.sh` passed formatting, debug test builds (1,019 passed, 60 ignored) and the release-profile check at source hash `c7d5e2a211ede88e4c421060cb010d11b6e601b2` (65.65 s including recompilation, one-minute load 2.08).
+
 ### Media, transfer and client cleanup on 2026-12-27
 
 - Tenderli (Linux) passed `FLICK_AUDIO=null scripts/validate-merge.sh` at `cb9e33f`, source hash `4b5578ce1722f2dc47ddaa246ee3068b44adeaff`. Formatting, debug test compilation, all 25 test targets (1,020 passed, 60 ignored, zero failures) and `cargo check --locked --release --package flick` passed. This checks release code without producing a release executable. Transfer tests used generated fixtures and local peers.
