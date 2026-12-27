@@ -3746,12 +3746,12 @@ pub(crate) mod tests {
         (data, state, settings, id)
     }
 
-    fn closed_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+    /// Keep the port bound without listening so another test cannot claim it.
+    pub(crate) fn closed_port() -> (tokio::net::TcpSocket, u16) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
     }
 
     /// A loopback stand-in for a Flick server: one request per connection.
@@ -3914,7 +3914,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unreachable_server_is_offline() {
-        let port = closed_port();
+        let (_socket, port) = closed_port();
         let (_data, mut state, settings, _) = paired(port);
         wait_until(&mut state, |state| {
             state.servers(&settings)[0].status == Status::Offline
@@ -4938,18 +4938,23 @@ pub(crate) mod tests {
                 });
             }
         });
-        let next = |want: &str| loop {
-            let event = seen.recv_timeout(Duration::from_secs(10)).expect(want);
-            if event == want {
-                return;
+        // The socket close and the next request run on separate handlers.
+        // Require both observations even when the new request wins the race.
+        let expect_events = |expected: &[&str]| {
+            let mut pending = expected.to_vec();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !pending.is_empty() {
+                let event = seen
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|err| panic!("waiting for {pending:?}: {err}"));
+                pending.retain(|want| *want != event);
             }
         };
         let (_data, mut state, mut settings, id) = paired(port);
         state.resolve(&settings, &id, "magnet:?xt=urn:btih:abc".into());
-        next("resolving");
+        expect_events(&["resolving"]);
         state.cancel_resolve(&settings, &id);
-        next("closed");
-        next("DELETE /v1/transfers/resolve");
+        expect_events(&["closed", "DELETE /v1/transfers/resolve"]);
         assert_eq!(
             command_answer(&mut state).1,
             Command::CancelResolve,
@@ -4959,16 +4964,11 @@ pub(crate) mod tests {
         // A newer resolve on the same server cancels the older one, and
         // removing the server cancels its resolve.
         state.resolve(&settings, &id, "magnet:?xt=urn:btih:abc".into());
-        next("resolving");
+        expect_events(&["resolving"]);
         state.resolve(&settings, &id, "magnet:?xt=urn:btih:def".into());
-        // The old connection closes and the new one opens, in either order.
-        let mut pending = vec!["closed", "resolving"];
-        while !pending.is_empty() {
-            let event = seen.recv_timeout(Duration::from_secs(10)).expect("both");
-            pending.retain(|want| *want != event);
-        }
+        expect_events(&["closed", "resolving"]);
         state.remove_server(&mut settings, &id);
-        next("closed");
+        expect_events(&["closed"]);
         thread::sleep(Duration::from_millis(100));
         state.drain();
         assert!(
@@ -5099,7 +5099,7 @@ pub(crate) mod tests {
         let data = tempfile::tempdir().unwrap();
         let mut state = RemoteState::with_data_dir(data.path());
         let mut settings = Settings::default();
-        let port = closed_port();
+        let (_socket, port) = closed_port();
         let id = state
             .add_pairing(
                 &mut settings,
@@ -5118,11 +5118,9 @@ pub(crate) mod tests {
         assert_eq!(settings.remote.servers[0].id, id);
         assert_eq!(settings.remote.servers[0].token, TOKEN);
         // Another port is another server, and is added.
+        let (_other_socket, other_port) = closed_port();
         let other = state
-            .add_code_pairing(
-                &mut settings,
-                &pairing("127.0.0.1", port.wrapping_add(1), OTHER),
-            )
+            .add_code_pairing(&mut settings, &pairing("127.0.0.1", other_port, OTHER))
             .unwrap();
         assert_ne!(other, id);
         assert_eq!(settings.remote.servers.len(), 2);
@@ -5214,7 +5212,7 @@ pub(crate) mod tests {
 
     #[test]
     fn starts_for_a_sleeping_machine_wait_and_are_sent_in_order_when_it_answers() {
-        let asleep = closed_port();
+        let (_socket, asleep) = closed_port();
         let fake = Arc::new(Fake::default());
         let port = transfers_server(fake.clone(), true);
         let (_data, mut state, mut settings, mini) = paired(asleep);
@@ -5348,7 +5346,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_resolve_on_a_sleeping_machine_offers_to_queue_every_file() {
-        let asleep = closed_port();
+        let (_socket, asleep) = closed_port();
         let (_data, mut state, mut settings, mini) = paired(asleep);
         settings.remote.servers[0].name = "Mac mini".into();
         wait_until(&mut state, |state| {
@@ -5446,7 +5444,7 @@ pub(crate) mod tests {
             url: "https://example.com/watch".into(),
         };
         // Nothing listening: never sent.
-        let closed = closed_port();
+        let (_socket, closed) = closed_port();
         let (_, delivery) = rt.block_on(run_command(&http, &endpoint(closed), &start));
         assert_eq!(delivery, Delivery::Offline);
         // A name that does not resolve: never sent.

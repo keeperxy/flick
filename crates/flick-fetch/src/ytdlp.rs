@@ -827,6 +827,10 @@ fn signal_group(pid: u32, signal: libc::c_int) {
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../flick-core/tests/support/program.rs"]
+mod program;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1267,16 +1271,13 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) mod process {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
         /// Writes a stand-in for yt-dlp that records its arguments, reads the
         /// `--paths` values, and runs `body` with `$home`, `$temp`, and `$url`.
         pub(crate) fn stand_in(dir: &Path, body: &str) -> PathBuf {
-            let script = dir.join("yt-dlp");
             let args = dir.join("args.txt");
             let text = format!(
-                r#"#!/bin/sh
-: > '{args}'
+                r#": > '{args}'
 home=''; temp=''; url=''; after=''
 for arg in "$@"; do
   printf '%s\n' "$arg" >> '{args}'
@@ -1291,9 +1292,7 @@ done
 "#,
                 args = args.display()
             );
-            std::fs::write(&script, text).unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            script
+            program::script(dir, "yt-dlp", &text)
         }
 
         fn tools(program: PathBuf) -> Tools {
@@ -1444,19 +1443,20 @@ exit 1"#,
 
         #[tokio::test]
         async fn cancelling_stops_the_process_group_and_removes_partial_files() -> Result<()> {
+            use tokio::io::AsyncReadExt;
+
             let root = tempfile::tempdir()?;
             let folder = root.path().join("downloads");
-            let survived = root.path().join("survived");
+            // Only the child holds the writer. It reports progress after
+            // opening it, so EOF after cancellation proves it exited too.
+            let fifo = root.path().join("child");
+            assert!(Command::new("mkfifo").arg(&fifo).status().await?.success());
+            let mut child = tokio::net::unix::pipe::OpenOptions::new().open_receiver(&fifo)?;
             let program = stand_in(
                 root.path(),
-                &format!(
-                    r#"printf 'partial' > "$temp/clip.mp4.part"
-(sleep 2; touch '{survived}') &
-echo 'flick-progress downloading 7 100 NA NA NA'
-sleep 30
-touch '{survived}'"#,
-                    survived = survived.display()
-                ),
+                r#"printf 'partial' > "$temp/clip.mp4.part"
+(echo 'flick-progress downloading 7 100 NA NA NA'; exec sleep 10 >&3) 3>../child &
+wait"#,
             );
             let url = reqwest::Url::parse("https://example.com/page")?;
             let cancel = CancellationToken::new();
@@ -1488,11 +1488,10 @@ touch '{survived}'"#,
             assert!(stopped.elapsed() < Duration::from_secs(5));
             assert!(leftovers(&folder).is_empty());
             assert_eq!(std::fs::read_dir(&folder)?.count(), 0);
-            tokio::time::sleep(Duration::from_millis(2500)).await;
-            assert!(
-                !survived.exists(),
-                "a stand-in process outlived cancellation"
-            );
+            let bytes = tokio::time::timeout(Duration::from_millis(2500), child.read(&mut [0]))
+                .await
+                .context("a stand-in process outlived cancellation")??;
+            assert_eq!(bytes, 0);
             Ok(())
         }
     }

@@ -762,6 +762,7 @@ impl Drop for DiscoveryState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_client::tests::closed_port;
     use std::{
         io::{BufReader, Write},
         net::{TcpListener, TcpStream},
@@ -961,15 +962,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A loopback port with nothing listening.
-    fn closed_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
     #[test]
     fn hello_recognises_a_flick_and_nothing_else() {
         let rt = runtime();
@@ -987,7 +979,8 @@ mod tests {
         assert_eq!(rt.block_on(hello(&other)), None);
         let missing = loopback_server(|_, _, _, _| (404, String::new()));
         assert_eq!(rt.block_on(hello(&missing)), None);
-        let nothing = format!("http://127.0.0.1:{}", closed_port());
+        let (_socket, port) = closed_port();
+        let nothing = format!("http://127.0.0.1:{port}");
         assert_eq!(rt.block_on(hello(&nothing)), None);
     }
 
@@ -1063,7 +1056,8 @@ mod tests {
     #[test]
     fn pairing_where_no_flick_listens_fails_clearly() {
         let rt = runtime();
-        let nothing = format!("http://127.0.0.1:{}", closed_port());
+        let (_socket, port) = closed_port();
+        let nothing = format!("http://127.0.0.1:{port}");
         let error = pair(&rt, &nothing, "123456").unwrap_err();
         assert_eq!(error.to_string(), "No Flick answered at that address");
         let other = loopback_server(|_, _, _, _| (200, r#"{"pairing":"nonsense"}"#.into()));

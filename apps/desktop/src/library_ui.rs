@@ -7918,7 +7918,10 @@ mod tests {
     #[test]
     fn stable_focus_ids_follow_paths_and_scope_actions_to_the_section() {
         let path = PathBuf::from("/fixture/show.mkv");
-        assert_eq!(video_id("library", &path), video_id("library", &path));
+        let same = PathBuf::from("/fixture").join("show.mkv");
+        assert_eq!(video_id("library", &path), video_id("library", &same));
+        let other = PathBuf::from("/another/show.mkv");
+        assert_ne!(video_id("library", &path), video_id("library", &other));
         assert_ne!(video_id("library", &path), video_id("history", &path));
         assert_ne!(
             action_id("library", &path, FocusSlot::Delete),
@@ -7964,12 +7967,10 @@ mod tests {
         let state = LibraryUiState::default();
         let paths = state.video_paths(&data, "clip", VideoFilter::All);
         assert_eq!(paths.len(), 10_000);
-        for _ in 0..100 {
-            assert!(Rc::ptr_eq(
-                &paths,
-                &state.video_paths(&data, "clip", VideoFilter::All)
-            ));
-        }
+        assert!(Rc::ptr_eq(
+            &paths,
+            &state.video_paths(&data, "clip", VideoFilter::All)
+        ));
         assert_eq!(
             &*state.video_paths(&data, "CLIP09999", VideoFilter::All),
             &[PathBuf::from("/fixture/clip09999.mkv")]

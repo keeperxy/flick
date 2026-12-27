@@ -1690,7 +1690,8 @@ mod tests {
 
     #[test]
     fn cached_lookups_and_derived_views_cover_large_generated_libraries() {
-        for count in [100_usize, 1_000, 5_000, 10_000] {
+        // Cover a partial final show and a large library of complete shows.
+        for count in [104_usize, 10_000] {
             let mut settings = Settings::default();
             for i in 0..count {
                 let path = PathBuf::from(format!("Show{:05}.S01E{:03}.mkv", i / 20, i % 20));

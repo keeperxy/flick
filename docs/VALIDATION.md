@@ -6,6 +6,22 @@ The audit and implementation artifacts from 2026-10-25 (screenshots, measurement
 
 ## Evidence by revision
 
+### Test reliability and timing on 2026-12-27
+
+On Tenderli (Linux, Rust 1.100.1), each run used `FLICK_AUDIO=null CARGO_BUILD_JOBS=10 scripts/validate-merge.sh --force` under the shared timing lock. Compilation artifacts were warm. Each invocation ran all 25 Rust targets. The gate stops before the release check on test failure. One preliminary baseline pass lacked a load sample and is excluded from both ten-run comparisons.
+
+| Metric | Baseline `13f253b` | Sources `fa578b6ddafb0f47307929887ebb7f84e0ed354b` |
+| --- | --- | --- |
+| Gate median (range), seconds | 47.19 (45.07–51.41) | 43.94 (43.28–45.45) |
+| Sum of test target times, median (range), seconds | 41.53 (41.10–46.48) | 39.24 (38.98–40.49) |
+| Active / ignored | 1,020 / 60 | 1,019 / 60 |
+| Runs with failures | 3/10 | 0/10 |
+| One-minute load at start, in run order | 21.07, 17.19, 14.03, 13.02, 13.59, 14.63, 9.21, 17.69, 10.63, 6.97 | 7.42, 11.01, 6.57, 8.63, 6.98, 3.45, 15.91, 10.40, 11.12, 6.94 |
+
+- Baseline failures affected resolve cancellation, offline detection and the FFmpeg probe. Concurrent stand-ins also reproduced Linux error 26 (text file busy). After the fixture changes, 100 rounds of the nine affected client, transcode and downloader tests passed. The fetch library target fell from about 2.54 s to 0.61 s.
+- Four temporary defects each failed the expected remaining test. These truncated the 480p output width, left a resolve open, killed only the downloader parent, or keyed video focus by basename. All four passed after restoring the product code.
+- The ten final gates passed formatting, debug test builds and `cargo check --locked --release --package flick`. Both Node player tests, `scripts/check-knope-crates.sh` and `cargo clippy --locked --all-targets -- -D warnings` passed. Cargo still warned about the platform-specific `trash` dependency and future compatibility of `proc-macro-error2`. No release binary, interactive playback, mobile simulator or standalone actor harness was tested locally.
+
 ### Media, transfer and client cleanup on 2026-12-27
 
 - Tenderli (Linux) passed `FLICK_AUDIO=null scripts/validate-merge.sh` at `cb9e33f`, source hash `4b5578ce1722f2dc47ddaa246ee3068b44adeaff`. Formatting, debug test compilation, all 25 test targets (1,020 passed, 60 ignored, zero failures) and `cargo check --locked --release --package flick` passed. This checks release code without producing a release executable. Transfer tests used generated fixtures and local peers.
