@@ -1690,7 +1690,8 @@ mod tests {
 
     #[test]
     fn cached_lookups_and_derived_views_cover_large_generated_libraries() {
-        for count in [100_usize, 1_000, 5_000, 10_000] {
+        // Cover a partial final show and a large library of complete shows.
+        for count in [104_usize, 10_000] {
             let mut settings = Settings::default();
             for i in 0..count {
                 let path = PathBuf::from(format!("Show{:05}.S01E{:03}.mkv", i / 20, i % 20));
@@ -1779,11 +1780,21 @@ mod tests {
         );
         store.shutdown().unwrap();
 
+        // Windows can report a file in a parent component as NotFound.
+        // A directory at the settings path itself exists but cannot be read as a file.
+        let unreadable = directory.path().join("unreadable.json");
+        fs::create_dir(&unreadable).unwrap();
+        let protected = Store::load_from(&unreadable);
+        assert!(
+            protected
+                .queue_save()
+                .unwrap_err()
+                .to_string()
+                .contains("Refusing to overwrite")
+        );
+
+        // A new store accepts the save, then its parent becomes unwritable.
         let parent = directory.path().join("blocked");
-        fs::write(&parent, "keep").unwrap();
-        let broken = Store::load_from(parent.join("settings.json"));
-        assert!(broken.queue_save().is_err());
-        fs::remove_file(&parent).unwrap();
         let broken = Store::load_from(parent.join("settings.json"));
         fs::write(&parent, "keep").unwrap();
         broken.queue_save().unwrap();

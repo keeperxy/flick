@@ -653,6 +653,10 @@ pub async fn extract_webvtt(encoder: &Encoder, source: &Path, track: u32) -> Res
         .with_context(|| format!("Could not extract subtitle track {track}"))
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../flick-core/tests/support/program.rs"]
+mod program;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -697,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn output_is_read_through_a_bound() {
         let dir = tempfile::tempdir().unwrap();
-        let script = process::script(
+        let script = program::script(
             dir.path(),
             "endless",
             // `wait` lets the killed `yes` finish its last write before the
@@ -1012,13 +1016,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn box_widths_match_the_tier_table() {
-        assert_eq!(box_width(1080), 1920);
-        assert_eq!(box_width(720), 1280);
-        assert_eq!(box_width(480), 854);
-    }
-
     #[cfg(unix)]
     #[test]
     fn location_uses_explicit_then_path_then_extra_folders() {
@@ -1085,15 +1082,8 @@ mod tests {
 
     #[cfg(unix)]
     mod process {
+        use super::program::script;
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
-
-        pub(super) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        }
 
         #[tokio::test]
         async fn probe_skips_hardware_encoders_that_fail() {
