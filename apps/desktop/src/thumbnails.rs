@@ -577,25 +577,7 @@ fn check_events(player: &Player) -> Result<()> {
 /// The cache file for a video, keyed by path, size, and modification time
 /// so a replaced file gets a new poster.
 pub fn poster_path(cache: &Path, video: &Path) -> Result<PathBuf> {
-    let metadata = std::fs::metadata(video).context("Read video file details")?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |time| time.as_nanos());
-    let key = format!(
-        "{}\u{0}{}\u{0}{modified}",
-        video.to_string_lossy(),
-        metadata.len()
-    );
-    Ok(cache.join(format!("{:016x}.png", fnv1a(key.as_bytes()))))
-}
-
-/// FNV-1a, stable across Rust releases unlike the standard library hasher.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-    })
+    flick_remote::library::poster_path(cache, video).context("Read video file details")
 }
 
 fn poster(
@@ -935,7 +917,6 @@ mod tests {
         std::fs::write(&video, b"longer").unwrap();
         assert_ne!(first, poster_path(root.path(), &video).unwrap());
         assert!(poster_path(root.path(), &root.path().join("missing.mp4")).is_err());
-        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
     }
 
     #[test]

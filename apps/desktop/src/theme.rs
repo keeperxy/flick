@@ -1826,6 +1826,43 @@ fn luminance(color: u32) -> f32 {
 }
 
 #[cfg(test)]
+pub(crate) const STYLES: [Style; 7] = [
+    Style::Mac,
+    Style::Windows,
+    Style::Gnome,
+    Style::Cloudflare,
+    Style::Vercel,
+    Style::Linear,
+    Style::PostHog,
+];
+
+/// Every style, scheme, accent, and contrast setting.
+#[cfg(test)]
+pub(crate) fn test_themes() -> Vec<(String, Theme, f32)> {
+    let fonts = Fonts::for_tests();
+    let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
+    let mut themes = Vec::new();
+    for style in STYLES {
+        for dark in [false, true] {
+            for accent in accents.clone() {
+                for high in [false, true] {
+                    let mut t = Theme::new(style, dark, accent, &fonts);
+                    let target = if high {
+                        t.raise_contrast();
+                        HIGH_TEXT_CONTRAST
+                    } else {
+                        TEXT_CONTRAST
+                    };
+                    let case = format!("{style:?} dark={dark} accent={accent:x?} high={high}");
+                    themes.push((case, t, target));
+                }
+            }
+        }
+    }
+    themes
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1870,25 +1907,6 @@ mod tests {
         );
     }
 
-    fn test_fonts() -> Fonts {
-        Fonts {
-            windows: "Inter".into(),
-            gnome: "Inter".into(),
-            posthog: "Inter".into(),
-            mono: "Geist Mono".into(),
-        }
-    }
-
-    const STYLES: [Style; 7] = [
-        Style::Mac,
-        Style::Windows,
-        Style::Gnome,
-        Style::Cloudflare,
-        Style::Vercel,
-        Style::Linear,
-        Style::PostHog,
-    ];
-
     #[test]
     fn company_styles_round_trip() {
         for (choice, name, style) in [
@@ -1908,7 +1926,7 @@ mod tests {
 
     #[test]
     fn company_styles_keep_their_tokens_fonts_and_icons() {
-        let fonts = test_fonts();
+        let fonts = Fonts::for_tests();
         let vercel = Theme::new(Style::Vercel, false, None, &fonts);
         // Geist: gray-1000 fills, blue-900 links, a blue-700 focus ring.
         assert_eq!(vercel.accent, rgb(0x171717));
@@ -1970,7 +1988,7 @@ mod tests {
         ] {
             assert_eq!(sentence_case(from), to, "{from}");
         }
-        let fonts = test_fonts();
+        let fonts = Fonts::for_tests();
         let vercel = Theme::new(Style::Vercel, false, None, &fonts);
         let mac = Theme::new(Style::Mac, false, None, &fonts);
         assert_eq!(vercel.case("All Videos"), SharedString::from("All videos"));
@@ -2000,7 +2018,7 @@ mod tests {
                 12.
             )
         );
-        let mac = Theme::new(Style::Mac, false, None, &test_fonts());
+        let mac = Theme::new(Style::Mac, false, None, &Fonts::for_tests());
         assert_eq!(
             (mac.radius, mac.card_radius, mac.window_radius),
             (8., 12., 20.)
@@ -2021,45 +2039,29 @@ mod tests {
     /// the focus ring, in both normal and high-contrast modes.
     #[test]
     fn palettes_meet_wcag_aa() {
-        let fonts = test_fonts();
-        let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
-        for style in STYLES {
-            for dark in [false, true] {
-                for accent in accents.clone() {
-                    for high in [false, true] {
-                        let mut t = Theme::new(style, dark, accent, &fonts);
-                        let target = if high {
-                            t.raise_contrast();
-                            HIGH_TEXT_CONTRAST
-                        } else {
-                            TEXT_CONTRAST
-                        };
-                        let case = format!("{style:?} dark={dark} accent={accent:x?} high={high}");
-                        for primary in [false, true] {
-                            if let Some(frame) = t.button_frame(primary) {
-                                let label = contrast_ratio(frame.label, frame.face);
-                                assert!(label >= target, "{case}: button {primary} {label:.2}");
-                            }
-                        }
-                        for bg in t.backgrounds() {
-                            for (name, fg) in [
-                                ("text", t.text),
-                                ("muted", t.muted),
-                                ("link", t.accent_text),
-                            ] {
-                                let ratio = contrast_ratio(fg, bg);
-                                assert!(ratio >= target, "{case}: {name} {ratio:.2}");
-                            }
-                            let ring = contrast_ratio(t.focus_ring, bg);
-                            assert!(ring >= GRAPHIC_CONTRAST, "{case}: ring {ring:.2}");
-                            let fill = contrast_ratio(t.accent, bg);
-                            assert!(fill >= GRAPHIC_CONTRAST, "{case}: accent fill {fill:.2}");
-                        }
-                        let label = contrast_ratio(t.on_accent, t.accent);
-                        assert!(label >= target, "{case}: accent label {label:.2}");
-                    }
+        for (case, t, target) in test_themes() {
+            for primary in [false, true] {
+                if let Some(frame) = t.button_frame(primary) {
+                    let label = contrast_ratio(frame.label, frame.face);
+                    assert!(label >= target, "{case}: button {primary} {label:.2}");
                 }
             }
+            for bg in t.backgrounds() {
+                for (name, fg) in [
+                    ("text", t.text),
+                    ("muted", t.muted),
+                    ("link", t.accent_text),
+                ] {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(ratio >= target, "{case}: {name} {ratio:.2}");
+                }
+                let ring = contrast_ratio(t.focus_ring, bg);
+                assert!(ring >= GRAPHIC_CONTRAST, "{case}: ring {ring:.2}");
+                let fill = contrast_ratio(t.accent, bg);
+                assert!(fill >= GRAPHIC_CONTRAST, "{case}: accent fill {fill:.2}");
+            }
+            let label = contrast_ratio(t.on_accent, t.accent);
+            assert!(label >= target, "{case}: accent label {label:.2}");
         }
     }
 
@@ -2068,7 +2070,7 @@ mod tests {
     /// systems keep the opaque window they had.
     #[test]
     fn mac_style_shows_the_desktop_through_its_sidebar() {
-        let fonts = test_fonts();
+        let fonts = Fonts::for_tests();
         for dark in [false, true] {
             let mac = Theme::new(Style::Mac, dark, None, &fonts);
             assert_eq!(mac.backdrop_on(true, true), Backdrop::SidebarGlass);
@@ -2106,7 +2108,7 @@ mod tests {
     /// mode, Raycast's in dark mode.
     #[test]
     fn glass_falls_back_to_the_opaque_sidebar() {
-        let fonts = test_fonts();
+        let fonts = Fonts::for_tests();
         for dark in [false, true] {
             let mac = Theme::new(Style::Mac, dark, None, &fonts);
             // The player and onboarding are not the library.
@@ -2171,7 +2173,7 @@ mod tests {
     /// for every accent.
     #[test]
     fn glass_sidebar_meets_wcag_aa_over_black_and_white_desktops() {
-        let fonts = test_fonts();
+        let fonts = Fonts::for_tests();
         let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
         for dark in [false, true] {
             for accent in accents.clone() {
@@ -2206,7 +2208,7 @@ mod tests {
     /// and panels outlined at 20% of the text color.
     #[test]
     fn mac_style_follows_raycast() {
-        let fonts = test_fonts();
+        let fonts = Fonts::for_tests();
         for dark in [false, true] {
             let mac = Theme::new(Style::Mac, dark, None, &fonts);
             assert_eq!(mac.font, SharedString::from("Inter"));
@@ -2301,7 +2303,7 @@ mod tests {
 
     #[test]
     fn text_scale_rounds_to_half_pixels() {
-        let mut theme = Theme::new(Style::Mac, false, None, &test_fonts());
+        let mut theme = Theme::new(Style::Mac, false, None, &Fonts::for_tests());
         assert_eq!(theme.font(13.), px(13.));
         theme.text_scale = 1.25;
         assert_eq!(theme.font(13.), px(16.5));

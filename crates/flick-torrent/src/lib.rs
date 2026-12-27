@@ -386,6 +386,7 @@ impl TransferConfig {
     }
 }
 
+#[derive(Clone)]
 pub enum TorrentInput {
     Magnet(String),
     File(PathBuf),

@@ -243,10 +243,6 @@ impl Flick {
         let entity = cx.entity_id();
         let el = button_frame(t, div().id(element_id.clone()), &look)
             .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
             .a11y_click(
                 A11y::new(element_id.clone(), A11yRole::Button, name)
                     .text(&label)

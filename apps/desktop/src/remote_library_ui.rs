@@ -123,6 +123,7 @@ pub(super) struct ShareSheet {
 }
 
 /// "Remove and Delete Files…" on another machine.
+#[derive(Clone)]
 pub(super) struct RemoteDelete {
     pub(super) server_id: String,
     pub(super) id: String,
@@ -182,18 +183,6 @@ pub(super) fn delete_answered(
         ),
         Ok(_) => (None, None),
         Err(message) => (None, Some(message)),
-    }
-}
-
-/// `TorrentInput` is not `Clone`; the torrent sheet keeps a copy to resolve
-/// again on another machine.
-pub(super) fn copy_input(input: &flick_torrent::TorrentInput) -> flick_torrent::TorrentInput {
-    use flick_torrent::TorrentInput;
-    match input {
-        TorrentInput::Magnet(text) => TorrentInput::Magnet(text.clone()),
-        TorrentInput::File(path) => TorrentInput::File(path.clone()),
-        TorrentInput::Bytes(bytes) => TorrentInput::Bytes(bytes.clone()),
-        TorrentInput::Url(url) => TorrentInput::Url(url.clone()),
     }
 }
 
@@ -424,14 +413,6 @@ struct Card<'a> {
     progress: Option<f32>,
     badge: Option<&'static str>,
 }
-
-/// Shown under Add Server and on onboarding step one while a code is typed.
-#[cfg(test)]
-pub(super) const CODE_HINT: &str = "Ask the owner for a code: open one from its Settings → Remote Libraries, or run flick-serve pair-code on that machine.";
-
-/// The discovery list after a pass that found nothing.
-#[cfg(test)]
-pub(super) const NO_FLICKS: &str = "No Flicks found. Tailscale must be running on this computer, and the other Flick must be sharing its library on Tailscale.";
 
 /// Finding Flicks and pairing by code, for Add Server and onboarding step
 /// one. Only one of them is on screen at a time, so they share this.
@@ -677,7 +658,7 @@ pub(super) fn remote_menu_items(status: &KeepStatus, can_copy: bool) -> Vec<Remo
 /// What "Keep on this Mac" fetches: the original file with the bearer
 /// header, into the app's download folder.
 pub(super) fn keep_request(
-    playback: &crate::remote_client::RemotePlayback,
+    playback: &RemoteSource,
     file_name: &str,
     download_dir: &Path,
 ) -> KeepRequest {
@@ -1507,21 +1488,7 @@ impl Flick {
             return;
         };
         self.remote_ui.notice = None;
-        let (url, authorization) = (playback.url(), playback.authorization());
-        let source = RemoteSource {
-            server_id: playback.server_id,
-            server_name: playback.server_name,
-            video_id: playback.video_id,
-            title: playback.title,
-            duration: playback.duration,
-            quality: playback.quality,
-            base_url: playback.base_url,
-            token: playback.token,
-        };
-        // Both sides build the URL and header from the shared protocol.
-        debug_assert_eq!(source.url(), url);
-        debug_assert_eq!(source.header(), format!("Authorization: {authorization}"));
-        self.open_remote(source, origin, window, cx);
+        self.open_remote(playback, origin, window, cx);
     }
 
     /// Home's note about a remote video that did not open.
@@ -2536,7 +2503,7 @@ impl Flick {
         {
             self.remote.cancel_resolve(&self.store.data, &old.server_id);
         }
-        self.remote_ui.save_to.torrent_input = Some(copy_input(&input));
+        self.remote_ui.save_to.torrent_input = Some(input.clone());
         self.remote_ui.save_to.torrent_machine = machine.clone();
         let Some(server_id) = machine else {
             self.resolve_locally(input, cx);
@@ -2576,13 +2543,7 @@ impl Flick {
         if machine == self.remote_ui.save_to.torrent_machine {
             return;
         }
-        match self
-            .remote_ui
-            .save_to
-            .torrent_input
-            .as_ref()
-            .map(copy_input)
-        {
+        match self.remote_ui.save_to.torrent_input.as_ref().cloned() {
             Some(input) => self.resolve_on(input, machine, cx),
             None => self.remote_ui.save_to.torrent_machine = machine,
         }
@@ -2764,20 +2725,10 @@ impl Flick {
             cx.notify();
             return;
         };
-        let source = RemoteSource {
-            server_id: playback.server_id,
-            server_name: playback.server_name,
-            video_id: playback.video_id,
-            title: playback.title,
-            duration: playback.duration,
-            quality: if unfinished {
-                Quality::Original
-            } else {
-                playback.quality
-            },
-            base_url: playback.base_url,
-            token: playback.token,
-        };
+        let mut source = playback;
+        if unfinished {
+            source.quality = Quality::Original;
+        }
         self.open_remote(source, origin, window, cx);
     }
 
@@ -3016,10 +2967,6 @@ impl Flick {
                 item = item
                     .cursor_pointer()
                     .when(!on, |d| d.hover(|s| s.bg(t.control_hover)))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.control_pressed = true),
-                    )
                     .a11y_click(
                         A11y::new(id.clone(), A11yRole::Tab, &destination.name)
                             .selected(on)
@@ -3835,13 +3782,7 @@ impl Flick {
                 tr("Remove and Delete Files…").into(),
                 Rc::new(move |this, window, cx| {
                     this.delete_transfer = None;
-                    this.remote_ui.save_to.delete = Some(RemoteDelete {
-                        server_id: delete.server_id.clone(),
-                        id: delete.id.clone(),
-                        confirm: delete.confirm.clone(),
-                        changed: None,
-                        sending: false,
-                    });
+                    this.remote_ui.save_to.delete = Some(delete.clone());
                     this.focus_transfer_delete(window, cx);
                 }),
             ));
@@ -4027,11 +3968,6 @@ mod tests {
             default_selection(&[file(4, "readme.txt"), file(5, "cover.jpg")]),
             HashSet::from([4, 5])
         );
-        let magnet = flick_torrent::TorrentInput::Magnet("magnet:?x".into());
-        assert!(matches!(
-            copy_input(&magnet),
-            flick_torrent::TorrentInput::Magnet(text) if text == "magnet:?x"
-        ));
     }
 
     #[test]
@@ -4189,12 +4125,9 @@ mod tests {
         );
         assert_eq!(discovery_note(false, None), None);
         let none = discovery_note(false, Some(&[])).unwrap();
-        assert_eq!(none, NO_FLICKS);
         assert!(none.contains("Tailscale must be running") && none.contains("sharing"));
         let one = [found("studio", "100.64.0.2", "Studio", false)];
         assert_eq!(discovery_note(false, Some(&one)), None);
-        assert!(CODE_HINT.contains("Settings → Remote Libraries"));
-        assert!(CODE_HINT.contains("flick-serve pair-code on that machine"));
     }
 
     #[test]
@@ -4296,7 +4229,7 @@ mod tests {
 
     #[test]
     fn keep_requests_fetch_the_original_with_the_bearer_header() {
-        let playback = crate::remote_client::RemotePlayback {
+        let playback = RemoteSource {
             server_id: "a".into(),
             server_name: "Mac mini".into(),
             video_id: "abc123".into(),

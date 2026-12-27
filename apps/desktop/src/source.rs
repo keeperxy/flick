@@ -57,13 +57,8 @@ pub struct RemoteSource {
 }
 
 impl RemoteSource {
-    /// What libmpv loads. The token is never part of it.
-    pub fn url(&self) -> String {
-        self.url_with_audio(None)
-    }
-
-    /// What libmpv loads with a chosen audio stream (an
-    /// [`AudioTrack::track`]). Only transcode tiers carry it: at Original
+    /// The playback URL never includes the token. A chosen audio stream (an
+    /// [`AudioTrack::track`]) is passed only for transcode tiers: at Original
     /// the file's own tracks are all there and libmpv switches among them.
     ///
     /// The choice lives beside the source in the player rather than in a
@@ -183,18 +178,21 @@ mod tests {
     #[test]
     fn remote_url_follows_the_shared_paths_and_never_holds_the_token() {
         assert_eq!(
-            remote(Quality::Original).url(),
+            remote(Quality::Original).url_with_audio(None),
             "http://100.98.200.69:47117/v1/media/abc"
         );
         assert_eq!(
-            remote(Quality::Low720).url(),
+            remote(Quality::Low720).url_with_audio(None),
             "http://100.98.200.69:47117/v1/hls/abc/720p/index.m3u8"
         );
         let mut slash = remote(Quality::Original);
         slash.base_url.push('/');
-        assert_eq!(slash.url(), "http://100.98.200.69:47117/v1/media/abc");
+        assert_eq!(
+            slash.url_with_audio(None),
+            "http://100.98.200.69:47117/v1/media/abc"
+        );
         for quality in Quality::ALL {
-            assert!(!remote(quality).url().contains(TOKEN));
+            assert!(!remote(quality).url_with_audio(None).contains(TOKEN));
         }
     }
 
@@ -206,7 +204,7 @@ mod tests {
         );
         assert_eq!(
             remote(Quality::Low720).url_with_audio(None),
-            remote(Quality::Low720).url()
+            remote(Quality::Low720).url_with_audio(None)
         );
         // Original plays the file; libmpv picks among its own tracks.
         assert_eq!(

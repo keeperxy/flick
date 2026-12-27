@@ -109,30 +109,27 @@ pub fn opus_samples(packet: &[u8]) -> Result<u32> {
 pub fn vp9_config(track: &TrackEntry, first: &[u8]) -> Result<Vec<u8>> {
     // VP9 uncompressed keyframe header, section 6.2 of the bitstream spec.
     let mut bits = Bits::new(first);
-    ensure!(bits.get(2)? == 2, "Invalid VP9 frame marker");
-    let mut profile = bits.get(1)? as u8 | (bits.get(1)? as u8) << 1;
+    ensure!(bits.u(2)? == 2, "Invalid VP9 frame marker");
+    let mut profile = bits.u(1)? as u8 | (bits.u(1)? as u8) << 1;
     if profile == 3 {
-        ensure!(bits.get(1)? == 0, "Reserved VP9 profile");
+        ensure!(bits.u(1)? == 0, "Reserved VP9 profile");
     }
-    ensure!(bits.get(2)? == 0, "Expected a VP9 keyframe");
-    bits.get(2)?; // show_frame, error_resilient_mode
-    ensure!(bits.get(24)? == 0x49_83_42, "Invalid VP9 sync code");
+    ensure!(bits.u(2)? == 0, "Expected a VP9 keyframe");
+    bits.u(2)?; // show_frame, error_resilient_mode
+    ensure!(bits.u(24)? == 0x49_83_42, "Invalid VP9 sync code");
     let mut depth = if profile < 2 {
         8
     } else {
-        10 + 2 * bits.get(1)? as u8
+        10 + 2 * bits.u(1)? as u8
     };
-    let space = bits.get(3)? as usize;
-    let mut full = space == 7 || bits.get(1)? == 1;
+    let space = bits.u(3)? as usize;
+    let mut full = space == 7 || bits.u(1)? == 1;
     let (mut x, mut y) = if space == 7 {
-        ensure!(
-            profile & 1 == 1 && bits.get(1)? == 0,
-            "Invalid VP9 RGB frame"
-        );
+        ensure!(profile & 1 == 1 && bits.u(1)? == 0, "Invalid VP9 RGB frame");
         (0, 0)
     } else if profile & 1 == 1 {
-        let subsampling = (bits.get(1)?, bits.get(1)?);
-        ensure!(bits.get(1)? == 0, "Invalid VP9 chroma header");
+        let subsampling = (bits.u(1)?, bits.u(1)?);
+        ensure!(bits.u(1)? == 0, "Invalid VP9 chroma header");
         subsampling
     } else {
         (1, 1)
@@ -280,31 +277,11 @@ const AAC_RATES: [u32; 13] = [
     96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
 ];
 
-struct Bits<'a> {
-    data: &'a [u8],
-    offset: usize,
-}
-
-impl<'a> Bits<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data, offset: 0 }
-    }
-
-    fn get(&mut self, count: usize) -> Result<u32> {
-        let mut n = 0;
-        for bit in self.offset..self.offset + count {
-            let byte = *self.data.get(bit / 8).context("Truncated codec header")?;
-            n = (n << 1) | u32::from((byte >> (7 - bit % 8)) & 1);
-        }
-        self.offset += count;
-        Ok(n)
-    }
-}
-
+use super::nal::Bits;
 fn aac_rate(bits: &mut Bits<'_>) -> Result<u32> {
-    let index = bits.get(4)?;
+    let index = bits.u(4)?;
     if index == 15 {
-        let rate = bits.get(24)?;
+        let rate = bits.u(24)?;
         ensure!(rate > 0, "Invalid AAC rate");
         Ok(rate)
     } else {
@@ -317,15 +294,15 @@ fn aac_rate(bits: &mut Bits<'_>) -> Result<u32> {
 
 fn aac_timing(config: &[u8]) -> Result<(u32, u32)> {
     let mut bits = Bits::new(config);
-    let mut profile = bits.get(5)?;
+    let mut profile = bits.u(5)?;
     let rate = aac_rate(&mut bits)?;
-    bits.get(4)?; // channelConfiguration
+    bits.u(4)?; // channelConfiguration
     if matches!(profile, 5 | 29) {
         aac_rate(&mut bits)?; // SBR output rate; timing is in core AAC samples.
-        profile = bits.get(5)?;
+        profile = bits.u(5)?;
     }
     ensure!(matches!(profile, 1..=4), "Unsupported AAC object type");
-    let short_frame = bits.get(1)? != 0;
+    let short_frame = bits.u(1)? != 0;
     Ok((rate, if short_frame { 960 } else { 1024 }))
 }
 
@@ -367,25 +344,25 @@ const AC3_RATES: [u32; 3] = [48000, 44100, 32000];
 
 pub(super) fn ac3(frame: &[u8]) -> Result<(Vec<u8>, u32)> {
     let mut b = Bits::new(frame);
-    ensure!(b.get(16)? == 0x0b77, "Missing AC-3 sync word");
-    b.get(16)?; // crc1
-    let fscod = b.get(2)?;
+    ensure!(b.u(16)? == 0x0b77, "Missing AC-3 sync word");
+    b.u(16)?; // crc1
+    let fscod = b.u(2)?;
     let rate = *AC3_RATES.get(fscod as usize).context("Invalid AC-3 rate")?;
-    let frame_size_code = b.get(6)?;
+    let frame_size_code = b.u(6)?;
     let bitrate = frame_size_code / 2;
-    let bsid = b.get(5)?;
-    let bsmod = b.get(3)?;
-    let acmod = b.get(3)?;
+    let bsid = b.u(5)?;
+    let bsmod = b.u(3)?;
+    let acmod = b.u(3)?;
     if acmod & 1 != 0 && acmod != 1 {
-        b.get(2)?;
+        b.u(2)?;
     } // cmixlev
     if acmod & 4 != 0 {
-        b.get(2)?;
+        b.u(2)?;
     } // surmixlev
     if acmod == 2 {
-        b.get(2)?;
+        b.u(2)?;
     } // dsurmod
-    let lfe = b.get(1)?;
+    let lfe = b.u(1)?;
     ensure!(bitrate < 19 && bsid <= 10, "Invalid AC-3 header");
     let dac3 = fscod << 22 | bsid << 17 | bsmod << 14 | acmod << 11 | lfe << 10 | bitrate << 5;
     Ok((
@@ -402,10 +379,10 @@ pub struct Eac3 {
 
 pub fn eac3(frame: &[u8]) -> Result<Eac3> {
     let mut b = Bits::new(frame);
-    ensure!(b.get(16)? == 0x0b77, "Missing E-AC-3 sync word");
-    let stream_type = b.get(2)?;
-    let stream_id = b.get(3)?;
-    let size = (b.get(11)? + 1) * 2;
+    ensure!(b.u(16)? == 0x0b77, "Missing E-AC-3 sync word");
+    let stream_type = b.u(2)?;
+    let stream_id = b.u(3)?;
+    let size = (b.u(11)? + 1) * 2;
     ensure!(
         matches!(stream_type, 0 | 2) && stream_id == 0,
         "Unsupported E-AC-3 substream"
@@ -414,16 +391,16 @@ pub fn eac3(frame: &[u8]) -> Result<Eac3> {
         size as usize == frame.len(),
         "Unsupported E-AC-3 frame with multiple substreams"
     );
-    let fscod = b.get(2)?;
+    let fscod = b.u(2)?;
     let (rate, blocks) = if fscod == 3 {
-        let fscod2 = b.get(2)? as usize;
+        let fscod2 = b.u(2)? as usize;
         (AC3_RATES.get(fscod2).context("Invalid E-AC-3 rate")? / 2, 6)
     } else {
-        (AC3_RATES[fscod as usize], [1, 2, 3, 6][b.get(2)? as usize])
+        (AC3_RATES[fscod as usize], [1, 2, 3, 6][b.u(2)? as usize])
     };
-    let acmod = b.get(3)?;
-    let lfe = b.get(1)?;
-    let bsid = b.get(5)?;
+    let acmod = b.u(3)?;
+    let lfe = b.u(1)?;
+    let bsid = b.u(5)?;
     ensure!((11..=16).contains(&bsid), "Invalid E-AC-3 bitstream ID");
     let samples = blocks * 256;
     let data_rate = (size * 8 * rate).div_ceil(samples * 1000);

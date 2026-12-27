@@ -579,10 +579,6 @@ impl Flick {
             .text_color(t.muted)
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.opacity(0.8))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
             .a11y_click(
                 A11y::new(element_id.clone(), A11yRole::Button, label)
                     .expanded(open)
@@ -667,10 +663,6 @@ impl Flick {
             .relative()
             .cursor_pointer()
             .hover(|s| s.bg(t.selection))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
             .a11y_click(
                 A11y::new(id.clone(), A11yRole::Button, hit.title)
                     .help(hit.detail)

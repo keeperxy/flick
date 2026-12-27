@@ -1782,11 +1782,7 @@ impl Flick {
         let style = self.controls_style(cx);
         let timeline = self.timeline.clone();
         let hovering = self.timeline_hover.active();
-        let progress = if self.snapshot.duration > 0. {
-            (self.snapshot.position / self.snapshot.duration).clamp(0., 1.) as f32
-        } else {
-            0.
-        };
+        let progress = timeline_fraction(self.snapshot.position, self.snapshot.duration);
         let look = timeline_look(t, style);
         let fill = look.fill;
         let round = |size: f32, color: Rgba| div().size(px(size)).rounded_full().bg(color);
@@ -2226,9 +2222,6 @@ impl Flick {
                     t.muted
                 } else {
                     rgba(0xffffffc0)
-                })
-                .when(style == Style::Vercel, |d| {
-                    d.font_family(t.mono.clone()).text_size(t.font(12.))
                 })
                 .child(text)
         };

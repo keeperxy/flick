@@ -628,12 +628,7 @@ mod tests {
         assert_eq!(&bytes[audio_at..], &audio[0].data);
     }
 
-    /// The box `kind` in `file`, with its header.
-    fn atom<'a>(file: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
-        let tag = file.windows(4).position(|bytes| bytes == kind).unwrap();
-        let size = u32::from_be_bytes(file[tag - 4..tag].try_into().unwrap()) as usize;
-        &file[tag - 4..tag - 4 + size]
-    }
+    use crate::mkv_hls::tests::atom;
 
     fn audio_init(codec: &[u8; 4], config: Vec<u8>, channels: u16, rate: u32) -> Vec<u8> {
         let video = Video {

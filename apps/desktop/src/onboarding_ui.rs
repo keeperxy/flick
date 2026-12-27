@@ -871,23 +871,17 @@ impl Flick {
                     );
             } else {
                 let id = destination.id.clone();
-                item = item
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.control_pressed = true),
-                    )
-                    .a11y_click(
-                        A11y::new(item_id.clone(), A11yRole::Tab, &destination.name)
-                            .selected(on)
-                            .focus(self.control_handle(&item_id, cx)),
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.store.data.remote.default_destination = id.clone();
-                            this.persist();
-                            cx.notify();
-                        }),
-                    );
+                item = item.cursor_pointer().a11y_click(
+                    A11y::new(item_id.clone(), A11yRole::Tab, &destination.name)
+                        .selected(on)
+                        .focus(self.control_handle(&item_id, cx)),
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.store.data.remote.default_destination = id.clone();
+                        this.persist();
+                        cx.notify();
+                    }),
+                );
                 item = self.focusable(item, &item_id, None, radius, (0., 0.), cx);
             }
             let available = destination.unavailable.is_none();

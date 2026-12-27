@@ -613,7 +613,7 @@ fn enqueue_event(queue: &mut VecDeque<QueuedEvent>, item: QueuedEvent) {
 }
 
 enum SendOutcome {
-    Delivered(Option<PlaybackReplyPayload>),
+    Delivered(PlaybackReplyPayload),
     PermanentFailure,
     RetryableFailure,
 }
@@ -650,7 +650,7 @@ async fn post_event(
             return SendOutcome::RetryableFailure;
         }
         match serde_json::from_slice::<PlaybackReplyPayload>(&bytes) {
-            Ok(reply) => SendOutcome::Delivered(Some(reply)),
+            Ok(reply) => SendOutcome::Delivered(reply),
             Err(_) => SendOutcome::RetryableFailure,
         }
     } else if (400..500).contains(&status) && status != 408 && status != 429 {
@@ -777,16 +777,14 @@ async fn run_worker(
                 match outcome {
                     SendOutcome::Delivered(reply) => {
                         warned_unavailable = false;
-                        if let Some(reply) = reply {
-                            let _ = reply_tx.send(BridgeReply {
-                                pairing_generation: item.pairing_generation,
-                                generation: item.generation,
-                                sequence: item.payload.sequence,
-                                path: item.payload.path,
-                                event_name: item.payload.event,
-                                reply,
-                            });
-                        }
+                        let _ = reply_tx.send(BridgeReply {
+                            pairing_generation: item.pairing_generation,
+                            generation: item.generation,
+                            sequence: item.payload.sequence,
+                            path: item.payload.path,
+                            event_name: item.payload.event,
+                            reply,
+                        });
                     }
                     SendOutcome::PermanentFailure => {
                         if !warned_unavailable {
@@ -830,39 +828,29 @@ async fn run_worker(
             continue;
         }
 
-        if let Some(deadline) = retry_at {
-            tokio::select! {
+        let command = match retry_at {
+            Some(deadline) => tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => {
                     retry_at = None;
+                    continue;
                 }
-                cmd = cmd_rx.recv() => {
-                    match cmd {
-                        Some(cmd) => {
-                            if handle_command(cmd, &client, &mut queue, &mut retry_at, &mut warned_unavailable).await {
-                                return;
-                            }
-                        }
-                        None => return,
-                    }
-                }
-            }
-        } else {
-            match cmd_rx.recv().await {
-                Some(cmd) => {
-                    if handle_command(
-                        cmd,
-                        &client,
-                        &mut queue,
-                        &mut retry_at,
-                        &mut warned_unavailable,
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                }
-                None => return,
-            }
+                cmd = cmd_rx.recv() => cmd,
+            },
+            None => cmd_rx.recv().await,
+        };
+        let Some(cmd) = command else {
+            return;
+        };
+        if handle_command(
+            cmd,
+            &client,
+            &mut queue,
+            &mut retry_at,
+            &mut warned_unavailable,
+        )
+        .await
+        {
+            return;
         }
     }
 }
@@ -1076,13 +1064,12 @@ impl BufferButlerClient {
         self.worker.as_ref()
     }
 
-    fn emit(
+    fn next_payload(
         &mut self,
         event: &'static str,
         seeking: bool,
         skipped: Option<&'static str>,
-    ) -> Option<u64> {
-        let config = self.config.clone()?;
+    ) -> Option<PlaybackEventPayload> {
         let current = self.current.as_ref()?;
         self.sequence = self.sequence.wrapping_add(1);
         let sequence = self.sequence;
@@ -1100,6 +1087,19 @@ impl BufferButlerClient {
             speed: sanitize_speed(current.speed),
             skipped,
         };
+        Some(payload)
+    }
+
+    fn emit(
+        &mut self,
+        event: &'static str,
+        seeking: bool,
+        skipped: Option<&'static str>,
+    ) -> Option<u64> {
+        let config = self.config.clone()?;
+        let payload = self.next_payload(event, seeking, skipped)?;
+        let sequence = payload.sequence;
+        let current = self.current.as_ref()?;
         let generation = current.generation;
         let pairing_generation = self.pairing_generation;
         let worker = self.ensure_worker()?;
@@ -1122,10 +1122,8 @@ impl BufferButlerClient {
     /// Called when Flick finishes loading a local file.
     pub fn on_file_loaded(&mut self, path: &Path, state: &PlaybackState<'_>) {
         self.refresh_config(true);
-        if self.current.is_some() {
-            self.emit("ended", false, None);
-            self.current = None;
-        }
+        self.emit("ended", false, None);
+        self.current = None;
         let Some(path_str) = path.to_str() else {
             return;
         };
@@ -1168,10 +1166,8 @@ impl BufferButlerClient {
         if let Some(current) = &mut self.current {
             current.sync(state, state.position, state.paused);
         }
-        if self.current.is_some() {
-            self.emit("ended", false, None);
-            self.current = None;
-        }
+        self.emit("ended", false, None);
+        self.current = None;
     }
 
     /// Called when returning from the player view to the library.
@@ -1459,30 +1455,10 @@ impl BufferButlerClient {
 
     /// Flushes a final `closed` checkpoint (bounded to 800 ms) and stops the worker.
     pub fn shutdown(&mut self, state: &PlaybackState<'_>) {
-        let final_event = match (&self.config, &mut self.current) {
-            (Some(config), Some(current)) => {
-                current.sync(state, state.position, true);
-                self.sequence = self.sequence.wrapping_add(1);
-                Some((
-                    config.clone(),
-                    PlaybackEventPayload {
-                        session_id: self.session_id.clone(),
-                        sequence: self.sequence,
-                        event: "closed",
-                        player: "flick",
-                        path: current.path.clone(),
-                        position: current.position,
-                        duration: current.duration,
-                        paused: true,
-                        timestamp: unix_timestamp(),
-                        seeking: None,
-                        speed: current.speed,
-                        skipped: None,
-                    },
-                ))
-            }
-            _ => None,
-        };
+        let final_event = self.config.clone().and_then(|config| {
+            self.current.as_mut()?.sync(state, state.position, true);
+            Some((config, self.next_payload("closed", false, None)?))
+        });
         self.current = None;
         if let Some(mut worker) = self.worker.take() {
             worker.shutdown(final_event);

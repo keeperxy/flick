@@ -5717,6 +5717,15 @@ impl Flick {
         }
     }
 
+    fn release_pointer(&mut self, cx: &mut Context<Self>) {
+        if self.scrubbing {
+            self.finish_scrub(cx);
+        }
+        self.changing_volume = false;
+        self.should_move = false;
+        self.dragging_slider = None;
+    }
+
     fn finish_scrub(&mut self, cx: &mut Context<Self>) {
         self.scrubbing = false;
         if let Some(target) = self.scrub_target.take()
@@ -6297,25 +6306,11 @@ impl Render for Flick {
             .on_mouse_move(cx.listener(|this, _, _, cx| this.wake_controls(false, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.scrubbing {
-                        this.finish_scrub(cx);
-                    }
-                    this.changing_volume = false;
-                    this.should_move = false;
-                    this.dragging_slider = None;
-                }),
+                cx.listener(|this, _, _, cx| this.release_pointer(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.scrubbing {
-                        this.finish_scrub(cx);
-                    }
-                    this.changing_volume = false;
-                    this.should_move = false;
-                    this.dragging_slider = None;
-                }),
+                cx.listener(|this, _, _, cx| this.release_pointer(cx)),
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let paths = paths.paths();

@@ -77,7 +77,7 @@ const CASES: [Case; 13] = [
     ("pcm8", STEREO, &["-c:a", "pcm_u8"], b"ipcm", "stereo"),
 ];
 
-fn run_ffmpeg(args: &[&str], output: &Path) -> Result<()> {
+pub(super) fn run_ffmpeg(args: &[&str], output: &Path) -> Result<()> {
     let run = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error"])
         .args(args)

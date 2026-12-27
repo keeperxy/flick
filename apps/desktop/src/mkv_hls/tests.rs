@@ -270,7 +270,7 @@ pub(super) fn compile_avplayer_tester(folder: &Path) -> Result<PathBuf> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn check_avplayer(tester: &Path, path: &Path) -> Result<()> {
-    let server = Server::start(Mkv::open(path)?)?;
+    let server = Server::start(Local::open(path)?)?;
     let play = Command::new(tester).arg(server.url()).output()?;
     ensure!(
         play.status.success(),
@@ -382,7 +382,7 @@ fn av1_fixture(folder: &Path) -> Result<PathBuf> {
     webm_fixture(folder, &encoder, "av1.webm")
 }
 
-fn atom<'a>(file: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
+pub(super) fn atom<'a>(file: &'a [u8], kind: &[u8; 4]) -> &'a [u8] {
     let tag = file.windows(4).position(|bytes| bytes == kind).unwrap();
     let start = tag - 4;
     let size = u32::from_be_bytes(file[start..tag].try_into().unwrap()) as usize;

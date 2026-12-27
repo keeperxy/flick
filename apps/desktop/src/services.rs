@@ -1105,18 +1105,6 @@ async fn transfer_command(
         Command::Export { id, path } => session.export_torrent(&id, &path).await,
         Command::PauseAll => session.pause_all().await,
         Command::ResumeAll => session.resume_all(peers).await,
-        Command::ConfigureTransfers {
-            seed_completed,
-            download_bps,
-            upload_bps,
-        } => {
-            session.set_limits(
-                std::num::NonZeroU32::new(download_bps),
-                std::num::NonZeroU32::new(upload_bps),
-            );
-            session.set_seed_completed_downloads(seed_completed).await;
-            Ok(())
-        }
         Command::Share(path) => {
             let _ = events.send(Event::ShareChecking(path.clone()));
             let result = session.share(&path, vec![]).await.map_err(|e| {

@@ -104,7 +104,7 @@ pub fn load_blocking(sources: &Sources, poster_cache: Option<&Path>) -> Result<V
             .filter(|poster| poster.is_file())
             .or_else(|| {
                 poster_cache
-                    .and_then(|cache| poster_path(cache, &entry.path))
+                    .and_then(|cache| poster_path(cache, &entry.path).ok())
                     .filter(|poster| poster.is_file())
             });
     }
@@ -275,8 +275,8 @@ pub fn file_title(path: &Path) -> String {
 /// The desktop thumbnail worker's poster file for a video, keyed by path,
 /// size, and modification time. Mirrors `thumbnails::poster_path`, which
 /// lives in the desktop build.
-fn poster_path(cache: &Path, video: &Path) -> Option<PathBuf> {
-    let metadata = std::fs::metadata(video).ok()?;
+pub fn poster_path(cache: &Path, video: &Path) -> std::io::Result<PathBuf> {
+    let metadata = std::fs::metadata(video)?;
     let modified = metadata
         .modified()
         .ok()
@@ -287,10 +287,14 @@ fn poster_path(cache: &Path, video: &Path) -> Option<PathBuf> {
         video.to_string_lossy(),
         metadata.len()
     );
-    let hash = key.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    });
-    Some(cache.join(format!("{hash:016x}.png")))
+    Ok(cache.join(format!("{:016x}.png", fnv1a(key.as_bytes()))))
+}
+
+/// FNV-1a, stable across Rust releases unlike the standard library hasher.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
 }
 
 /// Subtitle files next to a video: same stem, optionally followed by a
@@ -484,6 +488,7 @@ mod tests {
         std::fs::create_dir(&cache)?;
         let sources = Sources::Folders(vec![dir.path().to_owned()]);
         assert_eq!(load_blocking(&sources, Some(&cache))?[0].poster, None);
+        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
         let poster = poster_path(&cache, &video.canonicalize()?).unwrap();
         std::fs::write(&poster, b"png")?;
         assert_eq!(

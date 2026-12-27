@@ -153,52 +153,7 @@ impl ServerView {
     }
 }
 
-/// What the player needs to load a remote video. The player's
-/// `RemoteSource` has the same fields.
-#[derive(Clone, PartialEq)]
-pub struct RemotePlayback {
-    pub server_id: String,
-    pub server_name: String,
-    pub video_id: String,
-    pub title: String,
-    /// Seconds, or 0 when unknown.
-    pub duration: f64,
-    pub quality: Quality,
-    /// `http://host:port`.
-    pub base_url: String,
-    pub token: String,
-}
-
-impl RemotePlayback {
-    /// The URL libmpv loads: the file for Original, an HLS playlist otherwise.
-    pub fn url(&self) -> String {
-        format!(
-            "{}{}",
-            self.base_url,
-            protocol::paths::playback(&self.video_id, self.quality)
-        )
-    }
-
-    /// The `Authorization` header value for `http-header-fields`.
-    pub fn authorization(&self) -> String {
-        protocol::bearer(&self.token)
-    }
-}
-
-impl fmt::Debug for RemotePlayback {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RemotePlayback")
-            .field("server_id", &self.server_id)
-            .field("server_name", &self.server_name)
-            .field("video_id", &self.video_id)
-            .field("title", &self.title)
-            .field("duration", &self.duration)
-            .field("quality", &self.quality)
-            .field("base_url", &self.base_url)
-            .field("token", &"<redacted>")
-            .finish()
-    }
-}
+use crate::source::RemoteSource;
 
 /// A subtitle on the server: a file next to the video, or a stream inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -483,12 +438,12 @@ impl RemoteState {
         settings: &Settings,
         server_id: &str,
         video_id: &str,
-    ) -> Option<RemotePlayback> {
+    ) -> Option<RemoteSource> {
         let server = settings.remote.servers.iter().find(|s| s.id == server_id)?;
         let inner = self.inner.borrow();
         let listing = inner.servers.get(server_id)?.listing.as_ref()?;
         let video = listing.video(video_id)?;
-        Some(RemotePlayback {
+        Some(RemoteSource {
             server_id: server.id.clone(),
             server_name: server.name.clone(),
             video_id: video.id.clone(),
@@ -1654,40 +1609,20 @@ async fn get(
     limit: usize,
     timeout: Duration,
 ) -> Result<Vec<u8>, Status> {
-    let mut response = http
-        .get(endpoint.url(path))
-        .header(
-            reqwest::header::AUTHORIZATION,
-            protocol::bearer(&endpoint.token),
-        )
-        .timeout(timeout)
-        .send()
-        .await
-        // Refused, unreachable, unresolved, and timed out all mean no answer.
-        .map_err(|_| Status::Offline)?;
-    let code = response.status().as_u16();
-    let too_large = || Status::Failed(tr("The server's reply is too large").into());
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(if (200..300).contains(&code) {
-            too_large()
-        } else {
-            status_for_http(code, &[])
-        });
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Status::Offline)? {
-        if body.len() + chunk.len() > limit {
-            return Err(too_large());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    if !(200..300).contains(&code) {
-        return Err(status_for_http(code, &body));
-    }
-    Ok(body)
+    call(
+        http,
+        endpoint,
+        Call {
+            timeout,
+            ..Call::get(path.into(), limit)
+        },
+    )
+    .await
+    .map_err(|error| match error {
+        Failure::Offline | Failure::Unknown => Status::Offline,
+        Failure::TooLarge => Status::Failed(error.message()),
+        Failure::Http { code, body } => status_for_http(code, &body),
+    })
 }
 
 /// A 503 without a message: too many streams or transcodes are open.
@@ -2316,7 +2251,6 @@ pub struct MachineTransfers {
     pub loaded: bool,
     /// One line when the last poll failed; the rows are the last known ones.
     pub problem: Option<String>,
-    pub allows_links: bool,
     /// The server plays a torrent file before it has finished.
     pub stream_incomplete: bool,
 }
@@ -2741,7 +2675,9 @@ async fn run_command(
 ) -> (Result<Outcome, String>, Delivery) {
     use protocol::paths;
     use reqwest::Method;
-    let json = |value: &dyn erased::Json| Some(value.json());
+    fn json(value: &impl serde::Serialize) -> Option<serde_json::Value> {
+        Some(serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
+    }
     let (method, path, query, body, timeout) = match command {
         Command::Resolve { input } => (
             Method::POST,
@@ -2920,19 +2856,6 @@ fn outcome(command: &Command, answer: Result<Vec<u8>, Failure>) -> Result<Outcom
     }
 }
 
-/// Request bodies as JSON values, so one table can build every command.
-mod erased {
-    pub trait Json {
-        fn json(&self) -> serde_json::Value;
-    }
-
-    impl<T: serde::Serialize> Json for T {
-        fn json(&self) -> serde_json::Value {
-            serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
-        }
-    }
-}
-
 impl RemoteState {
     /// This Mac's download folder, for its free space in [`Self::destinations`].
     pub fn set_local_folder(&self, folder: &Path) {
@@ -3091,7 +3014,6 @@ impl RemoteState {
                 Some(MachineTransfers {
                     server_id: server.id.clone(),
                     name: server.name.clone(),
-                    allows_links: links,
                     stream_incomplete: capabilities.contains(&Capability::StreamIncomplete),
                     ..machine
                 })
@@ -3107,12 +3029,12 @@ impl RemoteState {
         server_id: &str,
         video_id: &str,
         title: &str,
-    ) -> Option<RemotePlayback> {
+    ) -> Option<RemoteSource> {
         if let Some(playback) = self.playback(settings, server_id, video_id) {
             return Some(playback);
         }
         let server = settings.remote.servers.iter().find(|s| s.id == server_id)?;
-        Some(RemotePlayback {
+        Some(RemoteSource {
             server_id: server.id.clone(),
             server_name: server.name.clone(),
             video_id: video_id.to_owned(),
@@ -3805,7 +3727,7 @@ mod tests {
         assert_eq!(next_quality(Quality::Original, &offered), Quality::Low720);
         assert_eq!(next_quality(Quality::Low720, &offered), Quality::Original);
         assert_eq!(next_quality(Quality::Data480, &offered), Quality::Original);
-        let playback = RemotePlayback {
+        let playback = RemoteSource {
             server_id: "s".into(),
             server_name: "Box".into(),
             video_id: "abc".into(),
@@ -3815,8 +3737,11 @@ mod tests {
             base_url: "http://box:1".into(),
             token: TOKEN.into(),
         };
-        assert_eq!(playback.url(), "http://box:1/v1/hls/abc/720p/index.m3u8");
-        assert_eq!(playback.authorization(), format!("Bearer {TOKEN}"));
+        assert_eq!(
+            playback.url_with_audio(None),
+            "http://box:1/v1/hls/abc/720p/index.m3u8"
+        );
+        assert_eq!(playback.header(), format!("Authorization: Bearer {TOKEN}"));
         assert!(!format!("{playback:?}").contains(TOKEN));
     }
 
@@ -3997,7 +3922,7 @@ mod tests {
 
         let playback = state.playback(&settings, &id, "v1").unwrap();
         assert_eq!(
-            playback.url(),
+            playback.url_with_audio(None),
             format!("http://127.0.0.1:{port}/v1/media/v1")
         );
         assert_eq!(playback.title, "Video 1");
@@ -4576,7 +4501,11 @@ mod tests {
             .transfer_playback(&settings, &id, "new", "New.mkv")
             .unwrap();
         assert_eq!(
-            (unlisted.quality, unlisted.title.as_str(), unlisted.url()),
+            (
+                unlisted.quality,
+                unlisted.title.as_str(),
+                unlisted.url_with_audio(None)
+            ),
             (
                 Quality::Original,
                 "New.mkv",
@@ -4593,11 +4522,9 @@ mod tests {
         listings: AtomicUsize,
         /// Drops `/v1/transfers` connections without answering.
         down: AtomicBool,
-        started: Mutex<Vec<StartTransferBody>>,
+        started: Mutex<Vec<protocol::StartTransfer>>,
         removed: Mutex<Vec<protocol::RemoveTransfer>>,
     }
-
-    type StartTransferBody = protocol::StartTransfer;
 
     const OWNER_OFF: &str = "This Flick does not accept downloads from other Flicks. Its owner can allow it in Settings → Remote Libraries.";
 
@@ -4655,7 +4582,9 @@ mod tests {
     }
 
     fn answer(fake: &Fake, writes: bool, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
-        let json = |value: &dyn erased::Json| serde_json::to_vec(&value.json()).unwrap();
+        fn json(value: &impl serde::Serialize) -> Vec<u8> {
+            serde_json::to_vec(value).unwrap()
+        }
         if path == protocol::paths::library() {
             fake.listings.fetch_add(1, Ordering::SeqCst);
             let listing = if writes {
@@ -4855,7 +4784,7 @@ mod tests {
                 && fake.listings.load(Ordering::SeqCst) > listings
             {
                 assert!(machine.loaded && machine.problem.is_none());
-                assert!(machine.allows_links && machine.stream_incomplete);
+                assert!(machine.stream_incomplete);
                 assert_eq!(machine.name, "127.0.0.1");
                 break;
             }

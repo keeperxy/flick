@@ -1091,21 +1091,7 @@ impl Flick {
                     }),
             )
             .when_some(badge, |d, badge| {
-                // Raycast's badges are pills in 11 px medium text.
-                let mac = t.style == Style::Mac;
-                let badge = div()
-                    .absolute()
-                    .top(px(6.))
-                    .right(px(6.))
-                    .px_1p5()
-                    .when(mac, |d| d.rounded_full().font_weight(FontWeight::MEDIUM))
-                    .when(!mac, |d| {
-                        d.rounded(px(4.)).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .bg(rgba(0x000000b3))
-                    .text_color(rgb(0xffffff))
-                    .text_size(t.font(if mac { 11. } else { 10.5 }))
-                    .child(badge);
+                let badge = super::remote_library_ui::corner_badge(t, badge).right(px(6.));
                 d.child(match yields {
                     Some(BadgeYield { hidden: true, .. }) => badge.opacity(0.),
                     Some(BadgeYield { group, .. }) => badge.group_hover(group, |s| s.opacity(0.)),
@@ -1212,22 +1198,17 @@ impl Flick {
         let label = label.into();
         let el = button_frame(t, div().id(id.clone()), &look)
             .when(!self.hud_inert.get(), |d| {
-                d.cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.control_pressed = true),
-                    )
-                    .a11y_click(
-                        A11y::button(id.clone(), &label).focus(self.control_handle(&id, cx)),
-                        cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            this.overlays.clicked(event);
-                            cx.stop_propagation();
-                            // What it opens knows whether the keyboard chose it.
-                            this.chosen_by = player_ui::Origin::of(event);
-                            on_click(this, window, cx);
-                            this.chosen_by = player_ui::Origin::Pointer;
-                        }),
-                    )
+                d.cursor_pointer().a11y_click(
+                    A11y::button(id.clone(), &label).focus(self.control_handle(&id, cx)),
+                    cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.overlays.clicked(event);
+                        cx.stop_propagation();
+                        // What it opens knows whether the keyboard chose it.
+                        this.chosen_by = player_ui::Origin::of(event);
+                        on_click(this, window, cx);
+                        this.chosen_by = player_ui::Origin::Pointer;
+                    }),
+                )
             })
             .when_some(icon_name, |d, name| d.child(icon(name, 16., fg)))
             .child(t.case(label));
@@ -1276,14 +1257,17 @@ impl Flick {
         on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        self.tinted_icon_button_with_state(
+        self.icon_button_inner(
             id,
             name,
-            tooltip,
-            t.spec.icon_button,
-            t.text,
-            t.control_hover,
-            None,
+            tooltip.into(),
+            true,
+            (
+                t.spec.icon_button,
+                t.text.into(),
+                t.control_hover.into(),
+                None,
+            ),
             None,
             cx,
             on_click,
@@ -1301,14 +1285,17 @@ impl Flick {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let t = cx.theme();
-        self.tinted_icon_button_with_state(
+        self.icon_button_inner(
             id,
             name,
-            tooltip,
-            t.spec.icon_button,
-            t.text,
-            t.control_hover,
-            on.then(|| pressed(t).into()),
+            tooltip.into(),
+            true,
+            (
+                t.spec.icon_button,
+                t.text.into(),
+                t.control_hover.into(),
+                on.then(|| pressed(t).into()),
+            ),
             Some(on),
             cx,
             move |this, _, window, cx| on_click(this, window, cx),
@@ -1346,50 +1333,7 @@ impl Flick {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn tinted_icon_button_with_state(
-        &self,
-        id: impl Into<ElementId>,
-        name: &'static str,
-        tooltip: impl Into<SharedString>,
-        size: f32,
-        fg: impl Into<Hsla>,
-        hover: impl Into<Hsla>,
-        fill: Option<Hsla>,
-        state: Option<bool>,
-        cx: &Context<Self>,
-        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        self.icon_button_inner(
-            id,
-            name,
-            tooltip.into(),
-            true,
-            (size, fg.into(), hover.into(), fill),
-            state,
-            cx,
-            on_click,
-        )
-    }
-
-    /// [`Flick::tinted_icon_button`] whose tooltip can be left out, as a
-    /// button does while its own menu is open below it. Screen readers
-    /// still get `label`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn icon_button_tipped(
-        &self,
-        id: impl Into<ElementId>,
-        name: &'static str,
-        label: SharedString,
-        show_tip: bool,
-        style: (f32, Hsla, Hsla, Option<Hsla>),
-        cx: &Context<Self>,
-        on_click: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        self.icon_button_inner(id, name, label, show_tip, style, None, cx, on_click)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn icon_button_inner(
+    pub(super) fn icon_button_inner(
         &self,
         id: impl Into<ElementId>,
         name: &'static str,
@@ -1431,10 +1375,6 @@ impl Flick {
                     .when_some(hint, |d, hint| {
                         d.tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.control_pressed = true),
-                    )
                     .a11y_click(
                         node.focus(self.control_handle(&id, cx)),
                         cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1486,10 +1426,6 @@ impl Flick {
             .rounded_full()
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
             .a11y_click(
                 A11y::button(id.clone(), &label).focus(self.control_handle(&id, cx)),
                 cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -1924,10 +1860,6 @@ impl Flick {
                 .justify_center()
                 .cursor_pointer()
                 .whitespace_nowrap()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.control_pressed = true),
-                )
                 .a11y_click(
                     A11y::new(item_id.clone(), A11yRole::Tab, label)
                         .selected(on)
@@ -2026,10 +1958,6 @@ impl Flick {
             .bg(frame.track)
             .when_some(frame.border, |d, color| d.border_1().border_color(color))
             .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
             .a11y_click(
                 A11y::new(id.clone(), A11yRole::Toggle, label)
                     .checked(on)
@@ -2926,20 +2854,8 @@ fn resize_edge(
 #[cfg(test)]
 mod tests {
     use super::{SwitchSlide, button_look, field_look, shortcut_keys, switch_frame, switch_look};
-    use crate::theme::{
-        Fonts, HIGH_TEXT_CONTRAST, Style, TEXT_CONTRAST, Theme, accents, composite, contrast_ratio,
-    };
+    use crate::theme::{Fonts, STYLES, Style, Theme, composite, contrast_ratio, test_themes};
     use std::time::{Duration, Instant};
-
-    const STYLES: [Style; 7] = [
-        Style::Mac,
-        Style::Windows,
-        Style::Gnome,
-        Style::Cloudflare,
-        Style::Vercel,
-        Style::Linear,
-        Style::PostHog,
-    ];
 
     /// Shortcut hints split into one box per key, as Raycast draws them.
     #[test]
@@ -2958,37 +2874,12 @@ mod tests {
         }
     }
 
-    /// Every style, scheme, accent, and contrast setting.
-    fn themes() -> Vec<(String, Theme, f32)> {
-        let fonts = Fonts::for_tests();
-        let accents = std::iter::once(None).chain(accents().into_iter().map(|(_, c)| Some(c)));
-        let mut themes = Vec::new();
-        for style in STYLES {
-            for dark in [false, true] {
-                for accent in accents.clone() {
-                    for high in [false, true] {
-                        let mut t = Theme::new(style, dark, accent, &fonts);
-                        let target = if high {
-                            t.raise_contrast();
-                            HIGH_TEXT_CONTRAST
-                        } else {
-                            TEXT_CONTRAST
-                        };
-                        let case = format!("{style:?} dark={dark} accent={accent:x?} high={high}");
-                        themes.push((case, t, target));
-                    }
-                }
-            }
-        }
-        themes
-    }
-
     /// A pressed button's label keeps the theme's text contrast on its
     /// pressed fill, over every page background, in every style.
     #[test]
     fn pressed_buttons_keep_their_label_contrast() {
         let mut failures = Vec::new();
-        for (case, t, target) in themes() {
+        for (case, t, target) in test_themes() {
             for primary in [true, false] {
                 let look = button_look(&t, primary);
                 // Styles that only push the face (Lemon UI) keep the resting
@@ -3015,7 +2906,7 @@ mod tests {
     #[test]
     fn mac_field_placeholders_keep_their_contrast() {
         let mut failures = Vec::new();
-        for (case, t, target) in themes() {
+        for (case, t, target) in test_themes() {
             if t.style != Style::Mac {
                 continue;
             }

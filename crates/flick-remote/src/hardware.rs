@@ -171,11 +171,8 @@ pub fn format_mac(mac: &[u8; 6]) -> String {
         .join(":")
 }
 
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos", test)),
-    allow(dead_code)
-)]
-fn parse_mac(text: &str) -> Option<[u8; 6]> {
+/// Parse a six-octet MAC address in colon-separated notation.
+pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
     let mut mac = [0u8; 6];
     let mut parts = text.trim().split(':');
     for byte in &mut mac {

@@ -2774,10 +2774,6 @@ impl Flick {
             .when(t.style.is_company(), |d| d.font_weight(FontWeight::MEDIUM))
             .when_some(label_color, |d, color| d.text_color(color))
             .when_some(label_size, |d, size| d.text_size(t.font(size)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.control_pressed = true),
-            )
             .a11y_click(
                 a11y.help(badge.as_deref().unwrap_or_default())
                     .focus(self.control_handle(&id, cx)),
@@ -4190,12 +4186,13 @@ impl Flick {
             .as_ref()
             .is_some_and(|menu| menu.card == card);
         let path = path.to_owned();
-        self.icon_button_tipped(
+        self.icon_button_inner(
             action_id(section, &path, FocusSlot::Remove),
             "more-horizontal",
             tr("More Actions").into(),
             !open,
             (size, fg.into(), hover.into(), None),
+            None,
             cx,
             move |this, e, window, cx| {
                 this.open_card_menu(path.clone(), card.clone(), e.position(), window, cx);
@@ -5635,20 +5632,13 @@ impl Flick {
             busy.opacity(0.6)
                 .a11y(A11y::button(id.clone(), tr("Retrying…")).disabled(true))
         } else {
-            frame
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.control_pressed = true),
-                )
-                .a11y_click(
-                    A11y::new(id.clone(), A11yRole::Button, label)
-                        .focus(self.control_handle(&id, cx)),
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.retry_transfers(cx);
-                    }),
-                )
+            frame.cursor_pointer().a11y_click(
+                A11y::new(id.clone(), A11yRole::Button, label).focus(self.control_handle(&id, cx)),
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.retry_transfers(cx);
+                }),
+            )
         };
         let retry_label = tr("Retrying…");
         let shown = if retrying { retry_label } else { label };

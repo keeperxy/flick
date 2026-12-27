@@ -605,7 +605,6 @@ impl Remux {
         let cuts = self.demux.cuts();
         ensure!(number < cuts.len(), "No such segment");
         let start = cuts[number];
-        let last = number + 1 == cuts.len();
         let end = cuts.get(number + 1).copied().unwrap_or(self.duration);
         let audio = self.audio_stream(part)?;
         if let Some(index) = audio {
@@ -648,7 +647,7 @@ impl Remux {
             )?),
             None => None,
         };
-        let video_end = ticks(if last { self.duration } else { end }, VIDEO_TIMESCALE)?;
+        let video_end = ticks(end, VIDEO_TIMESCALE)?;
         mp4::fragment_parts(
             sequence,
             video.as_deref().map(|video| (video, video_end)),
@@ -1507,11 +1506,7 @@ mod tests {
 
     #[test]
     fn decoded_sound_ends_after_its_untimed_packets() {
-        let unit = |stamp, bytes: usize| Unit {
-            data: vec![0; bytes],
-            stamp,
-            key: true,
-        };
+        let unit = |stamp, bytes: usize| unit(vec![0; bytes], stamp);
         let ms = |ms: i64| ms * 1_000_000;
         // 1 KB a packet, 10 ms apart: two untimed packets after the last
         // timed one carry the sound 30 ms past its start.
@@ -1566,11 +1561,7 @@ mod tests {
 
     #[test]
     fn playlists_keep_segments_whose_sound_end_is_unknown() {
-        let unit = |stamp, bytes: usize| Unit {
-            data: vec![0; bytes],
-            stamp,
-            key: true,
-        };
+        let unit = |stamp, bytes: usize| unit(vec![0; bytes], stamp);
         let s = |seconds: i64| seconds * NS;
         let cuts = [0, s(4), s(8)];
         let ends = |segments: [Vec<Unit>; 3]| {

@@ -2,7 +2,10 @@
 //! segment must decode on its own, decoded audio must be FFmpeg's, and
 //! AVPlayer must play, seek, resume and switch audio tracks.
 
-use super::tests::{assert_decodes, ffmpeg_tool, run_ffmpeg};
+use super::audio_tests::run_ffmpeg as ffmpeg;
+#[cfg(target_os = "macos")]
+use super::tests::check_avplayer;
+use super::tests::{assert_decodes, assert_decodes_media, ffmpeg_tool, run_ffmpeg};
 use super::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -11,26 +14,7 @@ use std::process::Command;
 /// every two seconds, in each container and audio format.
 fn fixtures(folder: &Path) -> Result<Vec<PathBuf>> {
     let video = folder.join("video.mkv");
-    run_ffmpeg(
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=320x180:rate=30",
-            "-t",
-            "10",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-bf",
-            "2",
-            "-x264-params",
-            "keyint=60:min-keyint=60:scenecut=0",
-        ],
-        None,
-        &video,
-    )?;
+    source_video(&video)?;
     let hevc = folder.join("hevc.mkv");
     run_ffmpeg(
         &[
@@ -96,23 +80,6 @@ fn fixtures(folder: &Path) -> Result<Vec<PathBuf>> {
         paths.push(path);
     }
     Ok(paths)
-}
-
-/// FFmpeg on the search path, which must be 9 or later (earlier versions
-/// read some MP4 speaker positions as unknown), writing `output`.
-fn ffmpeg(args: &[&str], output: &Path) -> Result<()> {
-    let run = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error"])
-        .args(args)
-        .arg(output)
-        .output()?;
-    ensure!(
-        run.status.success(),
-        "{}: {}",
-        output.display(),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    Ok(())
 }
 
 /// Six channels, each its own tone, as 5.1(side).
@@ -304,33 +271,6 @@ fn probe(path: &Path, stream: &str, entry: &str) -> Result<String> {
         .to_owned())
 }
 
-/// Every frame of `path` decodes without an error, with sound, and with
-/// pictures when `video`.
-fn decodes(path: &Path, video: bool) -> Result<()> {
-    let decoded = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "frame=media_type",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(path)
-        .output()?;
-    let stdout = String::from_utf8(decoded.stdout)?;
-    ensure!(
-        decoded.status.success()
-            && decoded.stderr.is_empty()
-            && (!video || stdout.lines().any(|line| line == "video"))
-            && stdout.lines().any(|line| line == "audio"),
-        "{}: {}",
-        path.display(),
-        String::from_utf8_lossy(&decoded.stderr)
-    );
-    Ok(())
-}
-
 /// FFmpeg's decode of audio stream `stream` as interleaved floats.
 fn decode(path: &Path, stream: usize) -> Result<Vec<f32>> {
     let output = Command::new("ffmpeg")
@@ -504,7 +444,7 @@ fn real_decoded_audio_matches_ffmpeg() -> Result<()> {
             let out = folder.path().join(format!("{name}-{stream}.mp4"));
             let dithers = matches!(codecs[stream].0.as_str(), "ac3" | "eac3");
             let noise = served(&mut local, part, &out, dithers)?;
-            decodes(&out, part == Part::Main)?;
+            assert_decodes_media(&out, part == Part::Main, true)?;
             let codec = probe(&out, "a:0", "stream=codec_name")?;
             let layout = probe(&out, "a:0", "stream=channel_layout")?;
             if codec.starts_with("pcm") {
@@ -753,19 +693,6 @@ fn real_containers_remux_to_fragments_that_decode_alone() -> Result<()> {
     for path in fixtures(folder.path())? {
         check_fragments(&path, folder.path())?;
     }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn check_avplayer(tester: &Path, path: &Path) -> Result<()> {
-    let server = Server::start(Local::open(path)?)?;
-    let play = Command::new(tester).arg(server.url()).output()?;
-    ensure!(
-        play.status.success(),
-        "{}: {}",
-        path.display(),
-        String::from_utf8_lossy(&play.stderr)
-    );
     Ok(())
 }
 

@@ -442,52 +442,6 @@ impl Mkv {
         })
     }
 
-    fn renditions(&self) -> Vec<Rendition> {
-        if !self.renditions {
-            return Vec::new();
-        }
-        self.audio
-            .iter()
-            .enumerate()
-            .map(|(index, track)| Rendition {
-                id: track.id,
-                language: track.language.clone(),
-                default: index == self.main,
-            })
-            .collect()
-    }
-
-    fn timeline(&self) -> (Vec<i64>, i64) {
-        (
-            self.index
-                .boundaries
-                .iter()
-                .skip(1)
-                .map(|cue| cue.time + self.shift)
-                .collect(),
-            self.duration_ns + self.shift,
-        )
-    }
-
-    fn init(&mut self, part: Part) -> Result<Vec<u8>> {
-        let audio = self.audio_index(part)?;
-        if let Some(index) = audio {
-            self.open_audio(index)?;
-        }
-        let audio = match audio {
-            Some(index) => {
-                let track = &self.audio[index];
-                Some((
-                    track.entry().context("Audio is open")?,
-                    self.audio_start(track)?,
-                ))
-            }
-            None => None,
-        };
-        let video = (part == Part::Main).then_some(&self.video);
-        Ok(mp4::init_parts(video, audio))
-    }
-
     /// The main fragment of a single-track stream, as for the tests.
     #[cfg(test)]
     fn fragment(&mut self, number: usize) -> Result<Vec<u8>> {
@@ -828,7 +782,15 @@ pub trait Source: Send + 'static {
 
 impl Source for Mkv {
     fn timeline(&self) -> (Vec<i64>, i64) {
-        Mkv::timeline(self)
+        (
+            self.index
+                .boundaries
+                .iter()
+                .skip(1)
+                .map(|cue| cue.time + self.shift)
+                .collect(),
+            self.duration_ns + self.shift,
+        )
     }
 
     fn segments(&self) -> usize {
@@ -836,7 +798,18 @@ impl Source for Mkv {
     }
 
     fn renditions(&self) -> Vec<Rendition> {
-        Mkv::renditions(self)
+        if !self.renditions {
+            return Vec::new();
+        }
+        self.audio
+            .iter()
+            .enumerate()
+            .map(|(index, track)| Rendition {
+                id: track.id,
+                language: track.language.clone(),
+                default: index == self.main,
+            })
+            .collect()
     }
 
     fn bitrate(&self) -> f64 {
@@ -844,37 +817,26 @@ impl Source for Mkv {
     }
 
     fn init(&mut self, part: Part) -> Result<Vec<u8>> {
-        Mkv::init(self, part)
+        let audio = self.audio_index(part)?;
+        if let Some(index) = audio {
+            self.open_audio(index)?;
+        }
+        let audio = match audio {
+            Some(index) => {
+                let track = &self.audio[index];
+                Some((
+                    track.entry().context("Audio is open")?,
+                    self.audio_start(track)?,
+                ))
+            }
+            None => None,
+        };
+        let video = (part == Part::Main).then_some(&self.video);
+        Ok(mp4::init_parts(video, audio))
     }
 
     fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
         self.fragment_part(part, number)
-    }
-}
-
-impl Source for packets::Remux {
-    fn timeline(&self) -> (Vec<i64>, i64) {
-        packets::Remux::timeline(self)
-    }
-
-    fn segments(&self) -> usize {
-        packets::Remux::segments(self)
-    }
-
-    fn renditions(&self) -> Vec<Rendition> {
-        packets::Remux::renditions(self)
-    }
-
-    fn bitrate(&self) -> f64 {
-        self.bitrate
-    }
-
-    fn init(&mut self, part: Part) -> Result<Vec<u8>> {
-        packets::Remux::init(self, part)
-    }
-
-    fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
-        packets::Remux::fragment(self, part, number)
     }
 }
 
@@ -933,6 +895,17 @@ pub enum Local {
 }
 
 impl Local {
+    fn packets(
+        (demux, description): (impl packets::Demux, packets::Description),
+        size: u64,
+    ) -> Result<Self> {
+        Ok(Self::Packets(Box::new(packets::Remux::new(
+            description,
+            Box::new(demux),
+            size,
+        )?)))
+    }
+
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let started = std::time::Instant::now();
         let extension = path
@@ -944,37 +917,11 @@ impl Local {
         let local = match extension.as_str() {
             "mkv" | "webm" => Self::Mkv(Box::new(Mkv::open(path)?)),
             "ts" | "m2ts" | "mts" | "m2t" | "tp" | "trp" => {
-                let (demux, description) = ts::Ts::open(path)?;
-                Self::Packets(Box::new(packets::Remux::new(
-                    description,
-                    Box::new(demux),
-                    size,
-                )?))
+                Self::packets(ts::Ts::open(path)?, size)?
             }
-            "flv" => {
-                let (demux, description) = flv::Flv::open(path)?;
-                Self::Packets(Box::new(packets::Remux::new(
-                    description,
-                    Box::new(demux),
-                    size,
-                )?))
-            }
-            "mpg" | "mpeg" | "m2p" | "vob" | "mod" => {
-                let (demux, description) = ps::Ps::open(path)?;
-                Self::Packets(Box::new(packets::Remux::new(
-                    description,
-                    Box::new(demux),
-                    size,
-                )?))
-            }
-            "avi" => {
-                let (demux, description) = avi::Avi::open(path)?;
-                Self::Packets(Box::new(packets::Remux::new(
-                    description,
-                    Box::new(demux),
-                    size,
-                )?))
-            }
+            "flv" => Self::packets(flv::Flv::open(path)?, size)?,
+            "mpg" | "mpeg" | "m2p" | "vob" | "mod" => Self::packets(ps::Ps::open(path)?, size)?,
+            "avi" => Self::packets(avi::Avi::open(path)?, size)?,
             _ => anyhow::bail!("Not a container Flick remuxes"),
         };
         tracing::debug!(
@@ -1102,21 +1049,21 @@ impl Source for Local {
     fn timeline(&self) -> (Vec<i64>, i64) {
         match self {
             Self::Mkv(mkv) => Source::timeline(mkv.as_ref()),
-            Self::Packets(remux) => Source::timeline(remux.as_ref()),
+            Self::Packets(remux) => remux.timeline(),
         }
     }
 
     fn segments(&self) -> usize {
         match self {
             Self::Mkv(mkv) => Source::segments(mkv.as_ref()),
-            Self::Packets(remux) => Source::segments(remux.as_ref()),
+            Self::Packets(remux) => remux.segments(),
         }
     }
 
     fn renditions(&self) -> Vec<Rendition> {
         match self {
             Self::Mkv(mkv) => Source::renditions(mkv.as_ref()),
-            Self::Packets(remux) => Source::renditions(remux.as_ref()),
+            Self::Packets(remux) => remux.renditions(),
         }
     }
 
@@ -1134,14 +1081,14 @@ impl Source for Local {
     fn init(&mut self, part: Part) -> Result<Vec<u8>> {
         match self {
             Self::Mkv(mkv) => Source::init(mkv.as_mut(), part),
-            Self::Packets(remux) => Source::init(remux.as_mut(), part),
+            Self::Packets(remux) => remux.init(part),
         }
     }
 
     fn fragment(&mut self, part: Part, number: usize) -> Result<Vec<u8>> {
         match self {
             Self::Mkv(mkv) => Source::fragment(mkv.as_mut(), part, number),
-            Self::Packets(remux) => Source::fragment(remux.as_mut(), part, number),
+            Self::Packets(remux) => remux.fragment(part, number),
         }
     }
 }

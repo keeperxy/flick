@@ -238,17 +238,11 @@ pub async fn hello(base_url: &str) -> Option<Hello> {
         base_url.trim_end_matches('/'),
         protocol::paths::hello()
     );
-    let response = tokio::time::timeout(HELLO_TIMEOUT, http.get(url).send())
-        .await
-        .ok()?
-        .ok()?;
+    let response = http.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let body = tokio::time::timeout(HELLO_TIMEOUT, read_bounded(response))
-        .await
-        .ok()?
-        .ok()?;
+    let body = read_bounded(response).await.ok()?;
     let hello: Hello = serde_json::from_slice(&body).ok()?;
     // Every field has a default, so any JSON object would parse; a Flick
     // always states its protocol.
@@ -518,22 +512,16 @@ pub fn wake_ips(ips: &[String]) -> Vec<Ipv4Addr> {
     kept
 }
 
-/// `aa:bb:cc:dd:ee:ff` or `aa-bb-cc-dd-ee-ff`.
 fn parse_mac(mac: &str) -> Option<[u8; 6]> {
-    let mac = mac.trim();
-    let separator = if mac.contains('-') { '-' } else { ':' };
-    let mut bytes = [0u8; 6];
-    let mut parts = mac.split(separator);
-    for byte in &mut bytes {
-        let part = parts.next()?;
-        if part.len() != 2 {
+    if mac.contains('-') {
+        if mac.contains(':') {
             return None;
         }
-        *byte = u8::from_str_radix(part, 16).ok()?;
+        flick_remote::hardware::parse_mac(&mac.replace('-', ":"))
+    } else {
+        flick_remote::hardware::parse_mac(mac)
     }
-    parts.next().is_none().then_some(bytes)
 }
-
 /// Six 0xFF bytes, then the MAC sixteen times: 102 bytes.
 fn magic_packet(mac: [u8; 6]) -> [u8; 102] {
     let mut packet = [0xFF; 102];

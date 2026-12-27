@@ -461,16 +461,10 @@ fn file_page(token: &str, path: &Path, resource: &Resource) -> Response {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (video, audio, video_known) = match page {
-        Some(page) => (
-            page.video_codec.as_deref(),
-            page.audio_codec.as_deref(),
-            true,
-        ),
-        None => (None, None, false),
-    };
+    let video = page.and_then(|page| page.video_codec.as_deref());
+    let audio = page.and_then(|page| page.audio_codec.as_deref());
     let format = browser::format(path, video, audio);
-    let has_video = if video_known {
+    let has_video = if page.is_some() {
         video.is_some()
     } else {
         resource
