@@ -11,7 +11,8 @@ name: macOS package
 on:
   push:
     branches: [main]
-    paths:
+    paths: &build_paths
+      - 'scripts/import-macos-certificate.sh'
       - 'scripts/install-macos.sh'
       - 'scripts/package-macos.sh'
       - 'scripts/build-libbluray-jar.sh'
@@ -21,15 +22,7 @@ on:
       - 'apps/desktop/src/smoke.rs' # --smoke-test, which the job runs
       - '.github/workflows/package-macos.yml'
   pull_request:
-    paths:
-      - 'scripts/install-macos.sh'
-      - 'scripts/package-macos.sh'
-      - 'scripts/build-libbluray-jar.sh'
-      - 'scripts/make-test-video.sh'
-      - 'packaging/macos/**'
-      - 'apps/desktop/src/playback.rs' # where Flick looks for the bundled libmpv
-      - 'apps/desktop/src/smoke.rs' # --smoke-test, which the job runs
-      - '.github/workflows/package-macos.yml'
+    paths: *build_paths
   workflow_dispatch:
 
 permissions:
@@ -129,20 +122,7 @@ jobs:
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/flick-signing.keychain-db"
-          keychain_password=$(uuidgen)
-          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -f pkcs12 \
-            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-          rm -f "$RUNNER_TEMP/certificate.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          # shellcheck disable=SC2046 # one existing keychain per word
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          echo "FLICK_CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+        run: bash -e scripts/import-macos-certificate.sh
 
       # Notarization runs only when all three notary secrets are set as well.
       - name: Package with the Developer ID, then notarize and staple

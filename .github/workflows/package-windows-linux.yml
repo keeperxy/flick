@@ -15,7 +15,10 @@ name: Windows and Linux packages
 on:
   push:
     branches: [main]
-    paths:
+    paths: &build_paths
+      - 'scripts/ci-windows-fxc.ps1'
+      - 'scripts/ci-windows-ffmpeg.ps1'
+      - 'scripts/check-windows-disc-libraries.ps1'
       - 'scripts/compare-cpu-linux.sh'
       - 'scripts/compare-cpu-windows.ps1'
       - 'scripts/make-test-video.sh'
@@ -42,42 +45,15 @@ on:
       - 'apps/desktop/Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/check-*-accessibility.*'
+      - 'scripts/linux_accessibility.py'
       - 'scripts/check-*-screen-reader.*'
       - 'apps/desktop/src/announce.rs' # what screen readers announce
       - 'scripts/check-windows-gpu-video.ps1'
+      - 'scripts/windows-desktop.ps1'
+      - 'scripts/check-linux-gpu.sh'
       - '.github/workflows/package-windows-linux.yml'
   pull_request:
-    paths:
-      - 'scripts/compare-cpu-linux.sh'
-      - 'scripts/compare-cpu-windows.ps1'
-      - 'scripts/make-test-video.sh'
-      - 'scripts/package-windows.ps1'
-      - 'scripts/fetch-windows-disc-libraries.ps1'
-      - 'scripts/build-libbluray-jar.ps1'
-      - 'scripts/package-linux.sh'
-      - 'packaging/linux/test-package-script.sh'
-      - 'packaging/linux/flick.desktop'
-      - 'packages/brand/flick-app-icon.svg'
-      - 'apps/desktop/src/playback.rs'
-      - 'apps/desktop/src/dvd_nav.rs'
-      - 'apps/desktop/src/bluray_nav.rs'
-      - 'apps/desktop/src/wayland_video.rs'
-      - 'apps/desktop/src/x11_video.rs'
-      - 'apps/desktop/src/video_frame_ui.rs'
-      - 'vendor/gpui/src/platform/blade/**'
-      - 'vendor/blade-graphics/**'
-      - 'apps/desktop/src/smoke.rs'
-      - 'apps/desktop/src/a11y*.rs'
-      - 'apps/desktop/src/a11y_accesskit/**'
-      - 'apps/desktop/src/windows_video.rs' # GPU video on Windows
-      - 'apps/desktop/src/native_video_ui.rs'
-      - 'apps/desktop/Cargo.toml'
-      - 'Cargo.lock'
-      - 'scripts/check-*-accessibility.*'
-      - 'scripts/check-*-screen-reader.*'
-      - 'apps/desktop/src/announce.rs' # what screen readers announce
-      - 'scripts/check-windows-gpu-video.ps1'
-      - '.github/workflows/package-windows-linux.yml'
+    paths: *build_paths
   workflow_dispatch:
 
 permissions:
@@ -102,13 +78,7 @@ jobs:
 
       - name: Locate the Windows SDK shader compiler
         shell: pwsh
-        run: |
-          $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $fxc = Get-ChildItem -Path "$kitRoot\*\x64\fxc.exe" -File |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if (-not $fxc) { throw 'Windows SDK fxc.exe is required by GPUI 0.2.2 release builds.' }
-          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        run: ./scripts/ci-windows-fxc.ps1
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -122,18 +92,7 @@ jobs:
         # Chocolatey first; its feed sometimes fails (503/504), so fall back
         # to a pinned FFmpeg build from GitHub Releases, checked by SHA-256.
         shell: pwsh
-        run: |
-          choco install ffmpeg --no-progress -y
-          if ($LASTEXITCODE -eq 0 -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { exit 0 }
-          Write-Host "Chocolatey failed; downloading the pinned FFmpeg build"
-          $name = "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1"
-          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-29-12-41/$name.zip"
-          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne "46b093e55b410f03e94479fe810a377a123be5339aa55bd61cf3ba9158972183") { throw "FFmpeg checksum mismatch: $hash" }
-          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP "$name\bin")
+        run: ./scripts/ci-windows-ffmpeg.ps1
 
       - name: Generate a test video
         shell: bash
@@ -157,33 +116,7 @@ jobs:
       # package, beside flick.exe, with libbluray's Java classes for BD-J.
       - name: Check Flick finds its DVD and Blu-ray libraries
         shell: pwsh
-        run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
-          $exe = Join-Path $package 'Flick/flick.exe'
-          $json = & $exe --probe-disc-libraries
-          $code = $LASTEXITCODE
-          Write-Host $json
-          if ($code -ne 0) { throw "Flick could not load its disc libraries ($code)" }
-          $probe = $json | ConvertFrom-Json
-          $folder = (Resolve-Path (Split-Path $exe)).Path
-          foreach ($library in 'libdvdnav', 'libbluray') {
-            if (-not $probe.$library.loaded) { throw "$library did not load" }
-            $path = [IO.Path]::GetFullPath($probe.$library.path)
-            if (-not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
-              throw "$library loaded from $path, not from the package"
-            }
-            Write-Host "$library $($probe.$library.version) from $path"
-          }
-          # BD-J menus need libbluray's Java classes beside it.
-          $jar = $probe.libbluray.bdj_classes
-          if (-not $jar) { throw "libbluray's Java classes for BD-J menus are missing" }
-          $jar = [IO.Path]::GetFullPath($jar)
-          if (-not $jar.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "libbluray's Java classes are at $jar, not in the package"
-          }
-          Write-Host "BD-J classes: $jar"
+        run: ./scripts/check-windows-disc-libraries.ps1
 
       # Reads the tree from outside Flick and opens Settings through UI
       # Automation. Pull requests fail when the tree is missing; elsewhere a
@@ -193,10 +126,7 @@ jobs:
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 5
         run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-uia-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
-          scripts/check-windows-accessibility.ps1 -Executable (Join-Path $package 'Flick/flick.exe')
+          scripts/check-windows-accessibility.ps1 -Executable $env:FLICK_CI_EXE
 
       # Runs NVDA 2026.3.1, NV Access's release checked against its
       # published SHA-256, as a portable copy on the unzipped Flick. It uses
@@ -225,11 +155,8 @@ jobs:
           ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1280x720:rate=30:duration=120' `
             -c:v libx264 -preset veryfast -pix_fmt yuv420p -an $video
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the test video.' }
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-nvda-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
           scripts/check-windows-screen-reader.ps1 `
-            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Executable $env:FLICK_CI_EXE `
             -NvdaInstaller $installer `
             -Video $video `
             -OutputDir "$env:RUNNER_TEMP/windows-nvda"
@@ -253,11 +180,8 @@ jobs:
         continue-on-error: ${{ github.event_name != 'pull_request' }}
         timeout-minutes: 5
         run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-gpu-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
           scripts/check-windows-gpu-video.ps1 `
-            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Executable $env:FLICK_CI_EXE `
             -Video "$env:RUNNER_TEMP/flick-test.mp4" `
             -OutputDir "$env:RUNNER_TEMP/windows-gpu-video"
 
@@ -293,9 +217,8 @@ jobs:
           ffmpeg -hide_banner -loglevel warning -nostdin -n -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=30' `
             -c:v libx264 -preset veryfast -pix_fmt yuv420p -an $video
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the 1080p video.' }
-          $package = Join-Path $env:RUNNER_TEMP 'flick-gpu-package'
           scripts/compare-cpu-windows.ps1 `
-            -Executable (Join-Path $package 'Flick/flick.exe') `
+            -Executable $env:FLICK_CI_EXE `
             -Vlc (Join-Path $env:RUNNER_TEMP 'vlc-3.0.24/vlc.exe') `
             -Video $video `
             -OutputDir "$env:RUNNER_TEMP/cpu-comparison"
@@ -445,6 +368,7 @@ jobs:
           WLR_BACKENDS=headless WLR_RENDERER=pixman \
             sway --config "$RUNNER_TEMP/sway.conf" > "$out/sway.log" 2>&1 &
           sway=$!
+          trap 'kill "$sway" 2>/dev/null || true' EXIT
           socket=''
           for _ in $(seq 100); do
             socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' -quit)
@@ -457,61 +381,7 @@ jobs:
             exit 1
           fi
           export WAYLAND_DISPLAY="$socket"
-          # A throwaway profile that skips first-run setup.
-          printf '%s\n' '{"remote":{"setup_done":true},"transfers":{"seed_completed":true},"appearance":{"language":"en"}}' \
-            > "$profile/settings.json"
-          log="$profile/data/logs/flick.log"
-          env -u DISPLAY LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=flick=debug \
-            FLICK_SETTINGS_PATH="$profile/settings.json" FLICK_DATA_DIR="$profile/data" \
-            FLICK_DOWNLOAD_DIR="$profile/downloads" FLICK_LOCAL_TRANSFERS=1 FLICK_AUDIO=null \
-            flick "$RUNNER_TEMP/flick-test.mp4" > "$out/flick-stderr.log" 2>&1 &
-          flick=$!
-          for _ in $(seq 60); do
-            grep -q 'First video presentation submitted' "$log" 2>/dev/null && break
-            kill -0 "$flick" 2>/dev/null || break
-            sleep 0.5
-          done
-          sleep 1
-          grim "$out/1-first-picture.png" || true
-          sleep 5
-          grim "$out/2-playing.png" || true
-          if command -v wlrctl > /dev/null && wlrctl pointer move 200 150; then
-            sleep 1
-            grim "$out/3-controls.png" || true
-          fi
-          sleep 2
-          kill "$flick" 2> /dev/null || true
-          wait "$flick" || true
-          kill "$sway" 2> /dev/null || true
-          cp "$profile"/data/logs/*.log "$out/" 2> /dev/null || true
-          echo '--- flick.log'
-          cat "$log" || true
-          echo '--- end of mpv.log'
-          tail -n 40 "$profile/data/logs/mpv.log" || true
-          echo '--- end of sway.log'
-          tail -n 20 "$out/sway.log" || true
-          status=0
-          if grep -qi 'in software' "$log"; then
-            echo '::error::Flick fell back to drawing video in software'
-            status=1
-          fi
-          if ! grep -q 'Presenting video on the GPU, on a Wayland subsurface' "$log"; then
-            echo '::error::Flick did not present video on a Wayland subsurface'
-            status=1
-          fi
-          if ! grep -q 'First video presentation submitted' "$log"; then
-            echo '::error::No picture reached the player'
-            status=1
-          fi
-          if ! grep -q 'Presented video frames on the GPU' "$log"; then
-            echo '::error::The render thread presented no frames on the subsurface'
-            status=1
-          fi
-          if grep -q 'Could not present a video frame' "$log"; then
-            echo '::error::eglSwapBuffers failed'
-            status=1
-          fi
-          exit "$status"
+          bash scripts/check-linux-gpu.sh wayland "$profile" "$out"
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -544,6 +414,7 @@ jobs:
           mkdir -p "$out" "$profile"
           Xvfb :97 -screen 0 1280x800x24 -nolisten tcp > "$out/xvfb.log" 2>&1 &
           xvfb=$!
+          trap 'kill "$xvfb" 2>/dev/null || true' EXIT
           for _ in $(seq 100); do
             [ -S /tmp/.X11-unix/X97 ] && break
             sleep 0.1
@@ -560,64 +431,7 @@ jobs:
           fi
           ffmpeg -hide_banner -loglevel error -nostdin -ss 6 -i "$RUNNER_TEMP/flick-test.mp4" \
             -frames:v 1 "$out/reference.png" || true
-          # A throwaway profile that skips first-run setup.
-          printf '%s\n' '{"remote":{"setup_done":true},"transfers":{"seed_completed":true},"appearance":{"language":"en"}}' \
-            > "$profile/settings.json"
-          log="$profile/data/logs/flick.log"
-          env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 RUST_LOG=flick=debug \
-            FLICK_SETTINGS_PATH="$profile/settings.json" FLICK_DATA_DIR="$profile/data" \
-            FLICK_DOWNLOAD_DIR="$profile/downloads" FLICK_LOCAL_TRANSFERS=1 FLICK_AUDIO=null \
-            flick "$RUNNER_TEMP/flick-test.mp4" > "$out/flick-stderr.log" 2>&1 &
-          flick=$!
-          for _ in $(seq 60); do
-            grep -q 'First video presentation submitted' "$log" 2>/dev/null && break
-            kill -0 "$flick" 2>/dev/null || break
-            sleep 0.5
-          done
-          sleep 1
-          import -window root "$out/1-first-picture.png" || true
-          sleep 5
-          import -window root "$out/2-playing.png" || true
-          # The pointer over the video brings up the player's controls.
-          if xdotool mousemove 640 400 && sleep 0.3 && xdotool mousemove 660 420; then
-            sleep 1
-            import -window root "$out/3-controls.png" || true
-          fi
-          sleep 2
-          kill "$flick" 2> /dev/null || true
-          wait "$flick" || true
-          kill "$xvfb" 2> /dev/null || true
-          cp "$profile"/data/logs/*.log "$out/" 2> /dev/null || true
-          echo '--- flick.log'
-          cat "$log" || true
-          echo '--- end of mpv.log'
-          tail -n 40 "$profile/data/logs/mpv.log" || true
-          echo '--- end of flick-stderr.log'
-          tail -n 20 "$out/flick-stderr.log" || true
-          status=0
-          if grep -qi 'in software' "$log"; then
-            echo '::error::Flick fell back to drawing video in software. Why:'
-            grep -i -B1 'in software' "$log" | head -n 6
-            status=1
-          fi
-          if ! grep -q 'Presenting video through a shared GPU texture on X11' "$log"; then
-            echo '::error::Flick did not present video through a shared GPU texture on X11'
-            status=1
-          fi
-          if ! grep -q 'First video presentation submitted' "$log"; then
-            echo '::error::No picture reached the player'
-            status=1
-          fi
-          if ! grep -q 'Presented video frames on the GPU' "$log"; then
-            echo '::error::The render thread presented no frames into shared textures'
-            status=1
-          fi
-          # Not a failure: llvmpipe and lavapipe are slow, and frames the
-          # interface can't keep up with are skipped.
-          if grep -q 'Every video texture is still being painted' "$log"; then
-            echo '::warning::Some video frames were skipped while GPUI still painted every texture'
-          fi
-          exit "$status"
+          bash scripts/check-linux-gpu.sh x11 "$profile" "$out"
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}

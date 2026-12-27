@@ -22,6 +22,8 @@ param(
     [string] $OutputDir
 )
 
+. "$PSScriptRoot/windows-desktop.ps1"
+
 $ErrorActionPreference = 'Stop'
 # Say where a failure happened; the step's own message names only this script.
 trap {
@@ -67,15 +69,7 @@ if ([System.Windows.Forms.SystemInformation]::TerminalServerSession) {
 }
 
 $profileDir = Join-Path ([System.IO.Path]::GetTempPath()) "flick-gpu-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $profileDir | Out-Null
-$env:FLICK_SETTINGS_PATH = Join-Path $profileDir 'settings.json'
-$env:FLICK_DATA_DIR = Join-Path $profileDir 'data'
-$env:FLICK_DOWNLOAD_DIR = Join-Path $profileDir 'downloads'
-$env:FLICK_LOCAL_TRANSFERS = '1'
-$env:FLICK_AUDIO = 'null'
-# Skip first-run setup and the seeding question so the player shows.
-'{"remote":{"setup_done":true},"transfers":{"seed_completed":true},"appearance":{"language":"en"}}' |
-    Set-Content -LiteralPath $env:FLICK_SETTINGS_PATH -Encoding ASCII
+New-FlickProfile $profileDir
 $log = Join-Path $env:FLICK_DATA_DIR 'logs/flick.log'
 $presenting = "Presenting video through libmpv's Direct3D 11 output"
 $software = 'drawing video in software'

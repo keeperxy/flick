@@ -30,6 +30,8 @@ param(
     [Parameter(Mandatory = $true)] [string] $OutputDir
 )
 
+. "$PSScriptRoot/windows-desktop.ps1"
+
 $ErrorActionPreference = 'Stop'
 if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
     Write-Host '::warning::Skipped the NVDA check: this runner has no interactive desktop session.'
@@ -252,17 +254,6 @@ function Assert-Said([object[]] $Said, [scriptblock] $Test, [string] $What, [dou
     if ($null -eq $result.Found) { throw ("NVDA didn't say $What.") }
 }
 
-function Write-Tree($Element, [int] $Depth = 0) {
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $current = $Element.Current
-    $focused = if ($current.HasKeyboardFocus) { ' (focused)' } else { '' }
-    Write-Host ('{0}{1} {2}{3}' -f ('  ' * $Depth), $current.ControlType.ProgrammaticName, $current.Name, $focused)
-    $child = $walker.GetFirstChild($Element)
-    while ($null -ne $child) {
-        Write-Tree $child ($Depth + 1)
-        $child = $walker.GetNextSibling($child)
-    }
-}
 
 function Save-Screen([string] $Path) {
     try {
@@ -310,24 +301,8 @@ try {
     Write-Host 'NVDA is running.'
 
     $profileDir = Join-Path $work 'flick'
-    New-Item -ItemType Directory -Path $profileDir | Out-Null
-    $env:FLICK_SETTINGS_PATH = Join-Path $profileDir 'settings.json'
-    $env:FLICK_DATA_DIR = Join-Path $profileDir 'data'
-    $env:FLICK_DOWNLOAD_DIR = Join-Path $profileDir 'downloads'
-    $env:FLICK_LOCAL_TRANSFERS = '1'
-    $env:FLICK_AUDIO = 'null'
+    New-FlickProfile $profileDir $Video $title
     $env:RUST_LOG = 'flick=info,flick::a11y=debug,flick::a11y_accesskit=debug,flick::ui=debug'
-    # Skip first-run setup and the seeding question so the library shows,
-    # with the test video in it.
-    @{
-        remote = @{ setup_done = $true }
-        transfers = @{ seed_completed = $true }
-        appearance = @{ language = 'en' }
-        library = @(@{ path = (Resolve-Path -LiteralPath $Video).Path; title = $title })
-    } | ConvertTo-Json -Depth 5 | ForEach-Object {
-        # UTF-8 without the byte order mark Windows PowerShell would write.
-        [System.IO.File]::WriteAllText($env:FLICK_SETTINGS_PATH, $_)
-    }
 
     $script:flick = Start-Process -FilePath (Resolve-Path -LiteralPath $Executable).Path -PassThru
     $condition = [System.Windows.Automation.AndCondition]::new(

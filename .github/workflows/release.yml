@@ -108,20 +108,7 @@ jobs:
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/flick-signing.keychain-db"
-          keychain_password=$(uuidgen)
-          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -f pkcs12 \
-            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-          rm -f "$RUNNER_TEMP/certificate.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          # shellcheck disable=SC2046 # one existing keychain per word, as in package-macos.yml
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          echo "FLICK_CODESIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+        run: bash -e scripts/import-macos-certificate.sh
 
       # No build cache: a release is built from scratch.
       - name: Build and package Flick.app and the DMG
@@ -215,13 +202,7 @@ jobs:
 
       - name: Locate the Windows SDK shader compiler
         shell: pwsh
-        run: |
-          $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $fxc = Get-ChildItem -Path "$kitRoot\*\x64\fxc.exe" -File |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if (-not $fxc) { throw 'Windows SDK fxc.exe is required by GPUI 0.2.2 release builds.' }
-          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        run: ./scripts/ci-windows-fxc.ps1
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -231,18 +212,7 @@ jobs:
         # Chocolatey first; its feed sometimes fails (503/504), so fall back
         # to a pinned FFmpeg build from GitHub Releases, checked by SHA-256.
         shell: pwsh
-        run: |
-          choco install ffmpeg --no-progress -y
-          if ($LASTEXITCODE -eq 0 -and (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { exit 0 }
-          Write-Host "Chocolatey failed; downloading the pinned FFmpeg build"
-          $name = "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1"
-          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-29-12-41/$name.zip"
-          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne "46b093e55b410f03e94479fe810a377a123be5339aa55bd61cf3ba9158972183") { throw "FFmpeg checksum mismatch: $hash" }
-          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP "$name\bin")
+        run: ./scripts/ci-windows-ffmpeg.ps1
 
       - name: Generate a test video
         shell: bash
@@ -264,33 +234,7 @@ jobs:
       # package, beside flick.exe, with libbluray's Java classes for BD-J.
       - name: Check Flick finds its DVD and Blu-ray libraries
         shell: pwsh
-        run: |
-          $archive = Get-ChildItem "$env:RUNNER_TEMP/out/*.zip" | Select-Object -First 1
-          $package = Join-Path $env:RUNNER_TEMP 'flick-disc-package'
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $package
-          $exe = Join-Path $package 'Flick/flick.exe'
-          $json = & $exe --probe-disc-libraries
-          $code = $LASTEXITCODE
-          Write-Host $json
-          if ($code -ne 0) { throw "Flick could not load its disc libraries ($code)" }
-          $probe = $json | ConvertFrom-Json
-          $folder = (Resolve-Path (Split-Path $exe)).Path
-          foreach ($library in 'libdvdnav', 'libbluray') {
-            if (-not $probe.$library.loaded) { throw "$library did not load" }
-            $path = [IO.Path]::GetFullPath($probe.$library.path)
-            if (-not $path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
-              throw "$library loaded from $path, not from the package"
-            }
-            Write-Host "$library $($probe.$library.version) from $path"
-          }
-          # BD-J menus need libbluray's Java classes beside it.
-          $jar = $probe.libbluray.bdj_classes
-          if (-not $jar) { throw "libbluray's Java classes for BD-J menus are missing" }
-          $jar = [IO.Path]::GetFullPath($jar)
-          if (-not $jar.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "libbluray's Java classes are at $jar, not in the package"
-          }
-          Write-Host "BD-J classes: $jar"
+        run: ./scripts/check-windows-disc-libraries.ps1
 
       - name: Stage the release files
         shell: bash

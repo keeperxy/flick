@@ -11,13 +11,14 @@ or the "Search" toggle that opens it in a narrower toolbar) and the "Home" and
 and waits for its Appearance section, proving actions reach Flick.
 """
 
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+
+from linux_accessibility import enable_atspi, flick_env
 
 import pyatspi
 
@@ -126,33 +127,9 @@ def check(process):
 
 
 def main(executable):
-    # Turn AT-SPI on before Flick starts, as a screen reader would. AccessKit
-    # reads this flag from the session bus.
-    subprocess.run(
-        ["gdbus", "call", "--session", "--dest", "org.a11y.Bus",
-         "--object-path", "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
-         "org.a11y.Status", "IsEnabled", "<true>"],
-        check=True,
-        timeout=10,
-    )
+    enable_atspi()
     with tempfile.TemporaryDirectory(prefix="flick-atspi-") as profile:
-        settings = Path(profile, "settings.json")
-        # Skip first-run setup and the seeding question so the library shows.
-        settings.write_text(json.dumps({
-            "remote": {"setup_done": True},
-            "transfers": {"seed_completed": True},
-            "appearance": {"language": "en"},
-        }), encoding="utf-8")
-        env = {
-            **os.environ,
-            "FLICK_SETTINGS_PATH": str(settings),
-            "FLICK_DATA_DIR": str(Path(profile, "data")),
-            "FLICK_DOWNLOAD_DIR": str(Path(profile, "downloads")),
-            "FLICK_LOCAL_TRANSFERS": "1",
-            "FLICK_AUDIO": "null",
-            # Logs each action AT-SPI sends and what Flick did with it.
-            "RUST_LOG": "flick=info,flick::a11y_accesskit=trace,flick::ui=debug,gpui::platform=debug",
-        }
+        env = flick_env(profile, "flick=info,flick::a11y_accesskit=trace,flick::ui=debug,gpui::platform=debug")
         with subprocess.Popen([executable], env=env) as process:
             try:
                 check(process)

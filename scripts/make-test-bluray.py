@@ -102,11 +102,6 @@ class Bits:
             self.used = (self.used + 1) % 8
         return self
 
-    def raw(self, data):
-        assert self.used == 0, "unaligned byte write"
-        self.bytes += data
-        return self
-
     def done(self):
         assert self.used == 0, "unaligned structure"
         return bytes(self.bytes)
@@ -577,19 +572,8 @@ def text_m2ts(segments):
     counter = 0
     for payload in segments:
         pes = b"\0\0\1\xbf" + struct.pack(">H", len(payload)) + payload
-        first = True
-        while pes:
-            chunk, pes = pes[:184], pes[184:]
-            flags = 0x4000 if first else 0
-            if len(chunk) < 184:
-                stuffing = 184 - len(chunk) - 1
-                adaptation = bytes([stuffing]) + (bytes([0]) + b"\xff" * (stuffing - 1) if stuffing else b"")
-                packet = struct.pack(">BHB", 0x47, flags | TEXT_PID, 0x30 | counter & 15) + adaptation + chunk
-            else:
-                packet = struct.pack(">BHB", 0x47, flags | TEXT_PID, 0x10 | counter & 15) + chunk
-            out.append(packet)
-            counter += 1
-            first = False
+        packets, counter = ts_packets(TEXT_PID, pes, counter)
+        out.extend(packets)
     while len(out) % UNIT:
         out.append(struct.pack(">BHB", 0x47, 0x1FFF, 0x10) + b"\xff" * 184)
     ticks = 27_000_000 * 192 // RECORDING_RATE
@@ -697,6 +681,10 @@ def pes_packets(pid, payload, pts, counter):
     """One graphics segment per private stream 1 PES, as on discs."""
     header = bytes([0x81, 0x80, 5]) + pts_bytes(2, pts)
     pes = b"\0\0\1\xbd" + struct.pack(">H", len(header) + len(payload)) + header + payload
+    return ts_packets(pid, pes, counter)
+
+
+def ts_packets(pid, pes, counter):
     packets = []
     first = True
     while pes:

@@ -241,15 +241,14 @@ lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # ---------------------------------------------------------------- verification
 
-# Check a bundle's dylib closure. Prints problems and returns non-zero if any.
-# Callers use `|| die`, which disables set -e here, so check each command.
 # The Java classes a libbluray loads for BD-J, by name, or nothing when it
 # was built without BD-J.
-# Empty, not a failure, for a libbluray built without BD-J.
 bdj_jar_name() {
   { LC_ALL=C grep -aoE 'libbluray-j2se-[0-9][0-9.]*[0-9]\.jar' "$1" || true; } | awk 'NR == 1'
 }
 
+# Check a bundle's dylib closure. Prints problems and returns non-zero if any.
+# Callers use `|| die`, which disables set -e here, so check each command.
 verify_closure() {
   local app=$1 frameworks="$1/Contents/Frameworks" failures=0 file dep name rpath found_mpv=false
   local deps="$work/verify-deps" rpaths="$work/verify-rpaths" libmpv_name jar name
@@ -972,16 +971,17 @@ done < "$libs"
 relink() {
   local file=$1 from=$2 prefix_ref=$3 own_name=$4 origin dep target name rpath attempts changes=0
   local -a args
-  args=(-id "@rpath/${own_name:-unused}")
-  if [[ -n $own_name ]]; then changes=1; fi
+  args=()
+  if [[ -n $own_name ]]; then
+    args=(-id "@rpath/$own_name")
+    changes=1
+  fi
   while IFS=$'\t' read -r origin dep target; do
     [[ $origin == "$from" ]] || continue
     name=$(tsv_get "$libs" "$target" 2)
     args+=(-change "$dep" "$prefix_ref$name")
     changes=$((changes + 1))
   done < "$edges"
-  # The executable has no install name; drop the placeholder -id pair.
-  if [[ -z $own_name ]]; then args=("${args[@]:2}"); fi
   if [[ $changes -gt 0 ]]; then
     install_name_tool "${args[@]}" "$file" 2> "$work/install-name-tool.log" || {
       cat "$work/install-name-tool.log" >&2

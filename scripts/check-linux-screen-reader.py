@@ -29,7 +29,6 @@ screenshot at the end. A failure prints the transcript, the end of Orca's log, a
 Flick's AT-SPI tree.
 """
 
-import json
 import os
 from pathlib import Path
 import re
@@ -40,6 +39,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from linux_accessibility import enable_atspi, flick_env
 
 TITLE = "Screen reader test"
 # More than the library or the player has controls, so a missing item fails
@@ -131,8 +132,7 @@ class Speech:
 
 
 class Session:
-    def __init__(self, out, speech, flick):
-        self.out = out
+    def __init__(self, speech, flick):
         self.speech = speech
         self.flick = flick
         self.transcript = []
@@ -299,13 +299,7 @@ def main(executable, video, out):
     out.mkdir(parents=True, exist_ok=True)
     orca_log = out / "orca-debug.log"
     work = Path(tempfile.mkdtemp(prefix="flick-orca-"))
-    # Turn AT-SPI on before Flick starts, as check-linux-accessibility.py does.
-    subprocess.run(
-        ["gdbus", "call", "--session", "--dest", "org.a11y.Bus",
-         "--object-path", "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
-         "org.a11y.Status", "IsEnabled", "<true>"],
-        check=True, timeout=10,
-    )
+    enable_atspi()
     for folder in ("config", "data"):
         (work / folder).mkdir()
     orca_env = {
@@ -332,27 +326,13 @@ def main(executable, video, out):
             raise Failure("Orca didn't start (it never said 'Screen reader on')")
         print("Orca is running.", flush=True)
 
-        settings = work / "settings.json"
-        # Skip first-run setup and the seeding question so the library
-        # shows, with the test video in it.
-        settings.write_text(json.dumps({
-            "remote": {"setup_done": True},
-            "transfers": {"seed_completed": True},
-            "appearance": {"language": "en"},
-            "library": [{"path": str(Path(video).resolve()), "title": TITLE}],
-        }), encoding="utf-8")
-        flick_env = {
-            **os.environ,
-            "FLICK_SETTINGS_PATH": str(settings),
-            "FLICK_DATA_DIR": str(work / "flick"),
-            "FLICK_DOWNLOAD_DIR": str(work / "downloads"),
-            "FLICK_LOCAL_TRANSFERS": "1",
-            "FLICK_AUDIO": "null",
-            "RUST_LOG": "flick=info,flick::a11y=debug,flick::a11y_accesskit=debug,flick::ui=debug",
-        }
-        flick = subprocess.Popen([executable], env=flick_env,
+        env = flick_env(
+            work, "flick=info,flick::a11y=debug,flick::a11y_accesskit=debug,flick::ui=debug",
+            library=[{"path": str(Path(video).resolve()), "title": TITLE}], data="flick",
+        )
+        flick = subprocess.Popen([executable], env=env,
                                  stdout=open(out / "flick-stderr.log", "w"), stderr=subprocess.STDOUT)
-        session = Session(out, speech, flick)
+        session = Session(speech, flick)
         drive(session)
         print("Orca read Flick's sidebar, toolbar, page changes, video, and playback state.", flush=True)
         status = 0

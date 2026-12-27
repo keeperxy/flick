@@ -31,9 +31,10 @@ $MpvUrl = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$Mp
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 Set-Location $root
-$version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "(.+)"' |
-    Select-Object -First 1).Matches[0].Groups[1].Value
-if (-not $version) { throw 'Could not read the version from Cargo.toml' }
+$match = Select-String -Path 'Cargo.toml' -Pattern '^version = "(.+)"' |
+    Select-Object -First 1
+if (-not $match) { throw 'Could not read the version from Cargo.toml' }
+$version = $match.Matches[0].Groups[1].Value
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $OutputDir = Resolve-Path $OutputDir

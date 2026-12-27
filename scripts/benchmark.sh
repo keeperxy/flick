@@ -56,10 +56,6 @@ cd "$repository"
 fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/flick-benchmark.XXXXXX")"
 trap 'rm -rf -- "$fixture_dir"' EXIT
 fixture="$fixture_dir/testsrc2-${size}-30fps.mp4"
-if [[ -e "$fixture" ]]; then
-  printf '%s\n' 'Fixture already exists; refusing to overwrite it.' >&2
-  exit 1
-fi
 printf 'Generating local %s fixture (12 seconds, H.264, 30 fps)…\n' "$size" >&2
 ffmpeg -hide_banner -loglevel warning -nostdin -n \
   -f lavfi -i "testsrc2=size=${size}:rate=30:duration=12" \

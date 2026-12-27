@@ -10,6 +10,8 @@ param(
     [string] $Executable
 )
 
+. "$PSScriptRoot/windows-desktop.ps1"
+
 $ErrorActionPreference = 'Stop'
 # A runner without a desktop can't show windows at all; say so instead of
 # failing. With a desktop, a missing tree or a failed action fails the check.
@@ -50,27 +52,9 @@ function Find-NamedElement($Window, [string] $Name, $ControlType = $null) {
     $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
-function Write-Tree($Element, [int] $Depth = 0) {
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-    $current = $Element.Current
-    Write-Host ('{0}{1} {2}' -f ('  ' * $Depth), $current.ControlType.ProgrammaticName, $current.Name)
-    $child = $walker.GetFirstChild($Element)
-    while ($null -ne $child) {
-        Write-Tree $child ($Depth + 1)
-        $child = $walker.GetNextSibling($child)
-    }
-}
 
 $profileDir = Join-Path ([System.IO.Path]::GetTempPath()) "flick-uia-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $profileDir | Out-Null
-$env:FLICK_SETTINGS_PATH = Join-Path $profileDir 'settings.json'
-$env:FLICK_DATA_DIR = Join-Path $profileDir 'data'
-$env:FLICK_DOWNLOAD_DIR = Join-Path $profileDir 'downloads'
-$env:FLICK_LOCAL_TRANSFERS = '1'
-$env:FLICK_AUDIO = 'null'
-# Skip first-run setup and the seeding question so the library shows.
-'{"remote":{"setup_done":true},"transfers":{"seed_completed":true},"appearance":{"language":"en"}}' |
-    Set-Content -LiteralPath $env:FLICK_SETTINGS_PATH -Encoding ASCII
+New-FlickProfile $profileDir
 
 $process = $null
 try {

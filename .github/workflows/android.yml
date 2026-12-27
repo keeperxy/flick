@@ -8,19 +8,14 @@ name: Android
 on:
   push:
     branches: [main]
-    paths:
+    paths: &build_paths
       - 'apps/android/**'
       - 'crates/flick-remote/src/protocol.rs'
       - 'crates/flick-remote/src/server.rs'
       - 'crates/flick-remote/src/hls.rs'
       - '.github/workflows/android.yml'
   pull_request:
-    paths:
-      - 'apps/android/**'
-      - 'crates/flick-remote/src/protocol.rs'
-      - 'crates/flick-remote/src/server.rs'
-      - 'crates/flick-remote/src/hls.rs'
-      - '.github/workflows/android.yml'
+    paths: *build_paths
   workflow_dispatch:
 
 permissions:

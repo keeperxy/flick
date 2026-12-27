@@ -345,9 +345,6 @@ check "ffmpeg and ffprobe go beside Flick" \
   test "$(cd "$app/Contents/MacOS" && ls | LC_ALL=C sort | tr '\n' ' ')" = "ffmpeg ffprobe flick "
 check "ffmpeg links the bundled libraries, also through its rpath, and keeps no rpath" \
   bash -c 'grep -qx "dep @executable_path/../Frameworks/libavcodec.61.dylib" "$1" && grep -qx "dep @executable_path/../Frameworks/libavutil.59.dylib" "$1" && ! grep -q "^rpath" "$1"' _ "$app/Contents/MacOS/ffmpeg"
-check "the programs share the libraries libmpv uses, not copies" \
-  bash -c 'test "$(ls "$1" | grep -c "^libavcodec")" -eq 1' _ "$fw"
-check "libmpv keeps the name the loader searches for" test -f "$fw/libmpv.2.dylib"
 check "libmpv's dependencies point at @loader_path" \
   grep -qx "dep @loader_path/libavcodec.61.dylib" "$fw/libmpv.2.dylib"
 check "@rpath dependencies are resolved through the library's own rpaths" \

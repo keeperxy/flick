@@ -3,7 +3,7 @@ name: iOS and tvOS simulators
 on:
   push:
     branches: [main]
-    paths:
+    paths: &build_paths
       - 'apps/ios/**'
       - 'crates/flick-remote/src/protocol.rs'
       - 'crates/flick-remote/src/server.rs'
@@ -11,13 +11,7 @@ on:
       - 'apps/serve/**'
       - '.github/workflows/ios.yml'
   pull_request:
-    paths:
-      - 'apps/ios/**'
-      - 'crates/flick-remote/src/protocol.rs'
-      - 'crates/flick-remote/src/server.rs'
-      - 'crates/flick-remote/src/hls.rs'
-      - 'apps/serve/**'
-      - '.github/workflows/ios.yml'
+    paths: *build_paths
   workflow_dispatch:
 
 permissions:
@@ -44,7 +38,8 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/DerivedData build
 
-      - name: Run unit tests on an iPhone simulator
+      - &select-iphone
+        name: Select an iPhone simulator
         run: |
           device=$(xcrun simctl list devices available --json | python3 -c '
           import json, sys
@@ -57,6 +52,10 @@ jobs:
                           sys.exit()
           sys.exit("No available iPhone simulator")
           ')
+          echo "IPHONE_DEVICE=$device" >> "$GITHUB_ENV"
+      - name: Run unit tests on an iPhone simulator
+        run: |
+          device=$IPHONE_DEVICE
           xcodebuild -project apps/ios/Flick.xcodeproj -scheme Flick \
             -destination "platform=iOS Simulator,id=$device" \
             -derivedDataPath build/DerivedData -parallel-testing-enabled NO test
@@ -170,19 +169,10 @@ jobs:
           echo "FLICK_UI_ADDRESS=$address" >> "$GITHUB_ENV"
           echo "Serving on $address"
 
+      - *select-iphone
       - name: Play on an iPhone simulator
         run: |
-          device=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          devices = json.load(sys.stdin)["devices"]
-          for runtime, group in reversed(list(devices.items())):
-              if ".iOS-" in runtime:
-                  for device in group:
-                      if device["name"].startswith("iPhone") and device["isAvailable"]:
-                          print(device["udid"])
-                          sys.exit()
-          sys.exit("No available iPhone simulator")
-          ')
+          device=$IPHONE_DEVICE
           xcodebuild -project apps/ios/Flick.xcodeproj -scheme FlickPlayback \
             -destination "platform=iOS Simulator,id=$device" \
             -derivedDataPath build/DerivedData build-for-testing
