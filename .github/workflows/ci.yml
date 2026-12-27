@@ -13,7 +13,7 @@ name: Native builds
 on:
   push:
     branches: [main]
-    paths: &build_paths
+    paths:
       - 'scripts/ci-windows-fxc.ps1'
       - 'apps/desktop/**'
       - 'apps/serve/**'
@@ -29,7 +29,21 @@ on:
       - 'scripts/check-knope-crates.sh'
       - '.github/workflows/ci.yml'
   pull_request:
-    paths: *build_paths
+    paths:
+      - 'scripts/ci-windows-fxc.ps1'
+      - 'apps/desktop/**'
+      - 'apps/serve/**'
+      - 'crates/**'
+      - 'packages/player/**'
+      - 'apps/website/src/player/**'
+      - 'packages/brand/**' # fonts and the app icon are compiled in
+      - 'vendor/**' # GPUI and Blade, patched and built from this folder
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'knope.toml' # versions the crates in Cargo.lock
+      - 'scripts/check-knope-crates.sh'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 permissions:
